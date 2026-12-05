@@ -23,11 +23,14 @@ dsh plugin --profile <profile> add dsh-plugin-tlcomfyui
 | 出图 | 本机 ComfyUI + 你的工作流 | `POST {apiBaseUrl}/images/generations` |
 | 需要 | ComfyUI 在跑（`autoStartComfy` 可自动拉起） | 密钥（`apiKeyEnv` 指向的环境变量，或 `~/.dsh/.credentials.yaml` 同名键，或明文 `apiKey`） |
 | 并发 | 1（显存只能跑一张） | 3（`MAX_CONCURRENT_API_JOBS`） |
-| 可控参数 | 步数 / CFG / 质量档 / 超分 / 负向词 | 模型 / 尺寸（按画幅映射到 `1024x1536` / `1024x1024` / `1536x1024`） |
-| 耗时 | 4K + 超分约 3–5 分钟 | 实测 40–90 秒，超时 `apiTimeoutMs` 默认 180s |
+| 可控参数 | 步数 / CFG / 质量档 / 超分 / 负向词 | 模型 / 画质档 × 画幅换算尺寸（`1k` 短边 1024、`2k` 1440、`4k` 2160，再夹到网关面积上限） |
+| 分辨率上限 | 真 4K（`2164×3848`） | **约 1.57MP**（`1254×1254` / `1671×941`），网关把每张图的总像素封顶，与请求尺寸无关 |
+| 耗时 | 4K + 超分约 3–5 分钟 | 实测 15–25 秒，超时 `apiTimeoutMs` 默认 180s |
 
 面板第一行是引擎分段控件（本地 / API）。切到 API 时：ComfyUI 状态胶囊降级为「不可用」，
 步数滑杆与强度选择被一行「尺寸按画幅自动计算」替代，模型下拉出现；切回本地时原位恢复。
+
+> 关于「API 没有 4K」：该网关（`media.a6api.net`）把单图总像素恒定在约 1.57MP —— 请求 `2160x2160` 回来 `1254x1254`，请求 `1024x1024` 反而被放大到 `1254x1254`，`1536x1024` 才原样返回。插件因此把请求尺寸夹到上限并在面板上标「网关限 W×H」，需要真 4K / 超分请切回本地 ComfyUI 引擎。
 
 API 网关只用 OpenAI 兼容的图片接口，响应里的 `b64_json` 落盘成 PNG，随后照常写 `.meta.json` 侧车
 （`engine` / `model` / `revisedPrompt` / `size` / `width` / `height` / `elapsedMs`）。

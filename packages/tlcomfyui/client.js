@@ -1110,7 +1110,8 @@ window.__ModuleLoader__.load({
               viewRef.current.initialized = true
               fitAll(merged)
             }
-            return data
+            // 把合并后的节点数组一起带出去：轮询回来要按 file 找新图，不能再拿 /gallery 的响应对象当数组用
+            return { ...data, nodes: merged }
           } catch (error) {
             setStatus({ kind: 'error', text: '读不到出图列表：' + error.message })
             return null
@@ -1520,10 +1521,10 @@ window.__ModuleLoader__.load({
               kind: 'ok',
               text: '出图完成 · ' + (result.width || '?') + '×' + (result.height || '?') + ' · ' + formatDuration(result.elapsedMs),
             })
-            const merged = await refreshGallery({ fit: false })
+            const refreshed = await refreshGallery({ fit: false })
             // 新图放到当前视口中央，并聚焦它
             const file = fileOfUrl(result.url || result.file || '')
-            const list = merged || nodesRef.current
+            const list = (refreshed && Array.isArray(refreshed.nodes) ? refreshed.nodes : null) || nodesRef.current || []
             const target = list.find((node) => node.file === file)
             if (target) {
               const stage = stageRef.current
@@ -2035,6 +2036,31 @@ window.__ModuleLoader__.load({
       const apiInfo = config && config.engines && config.engines.api ? config.engines.api : null
       const apiAvailable = !!(apiInfo && apiInfo.available)
       const apiModels = apiInfo && Array.isArray(apiInfo.models) ? apiInfo.models : []
+      // 与后端 sizeForRatio 同款算法：短边取画质档、长边按比例换算并对齐 32、上限 4096
+      const apiShortEdges = (apiInfo && apiInfo.shortEdges) || { '1k': 1024, '2k': 1440, '4k': 2160 }
+      const apiTargetSize = (ratioKey, qualityKey) => {
+        const matched = /^(\d+(?:\.\d+)?)\s*[:x×/]\s*(\d+(?:\.\d+)?)$/.exec(String(ratioKey || '1:1').trim())
+        let value = 1
+        if (matched) {
+          const w = Number(matched[1])
+          const h = Number(matched[2])
+          if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) value = w / h
+        }
+        const tier = String(qualityKey || '2k').toLowerCase()
+        const short = Number(apiShortEdges[tier]) || Number(apiShortEdges['2k']) || 1440
+        const snap = (input) => Math.max(256, Math.min(4096, Math.round(input / 32) * 32))
+        let width = value >= 1 ? snap(short * value) : short
+        let height = value >= 1 ? short : snap(short / value)
+        // 与后端同款面积夹：该网关单图封顶约 1.57MP，超过就等比缩（后端 sizeForRatio 的镜像算法）
+        const maxArea = Number((apiInfo && apiInfo.maxArea) || 1254 * 1254)
+        const capped = width * height > maxArea
+        if (capped) {
+          const k = Math.sqrt(maxArea / (width * height))
+          width = Math.max(256, Math.round(width * k))
+          height = Math.max(256, Math.round(height * k))
+        }
+        return { width: width, height: height, capped: capped, text: width + '×' + height }
+      }
       const apiDefaultModel = apiInfo && apiInfo.defaultModel
         ? String(apiInfo.defaultModel)
         : apiModels[0]
@@ -2099,8 +2125,14 @@ window.__ModuleLoader__.load({
           : engine === 'api'
             ? h(
                 'span',
-                { className: 'tlc-size-hint', title: '画幅决定 API 出图尺寸（1:1 / 竖 / 横三档）' },
-                apiInfo && Array.isArray(apiInfo.sizes) ? '按画幅定尺寸' : '',
+                {
+                  className: 'tlc-size-hint',
+                  title: '短边取画质档（1K 1024 / 2K 1440 / 4K 2160），长边按画幅比例换算',
+                },
+                (() => {
+                  const target = apiTargetSize(effectiveRatio, quality)
+                  return (target.capped ? '网关限 ' : '将请求 ') + target.text
+                })(),
               )
             : null,
       )
@@ -2197,8 +2229,8 @@ window.__ModuleLoader__.load({
           engine === 'api'
             ? h(
                 'span',
-                { className: 'tlc-engine-note', title: 'API 引擎下尺寸由画幅推算，步数与强度不适用' },
-                '尺寸按画幅自动计算',
+                { className: 'tlc-engine-note', title: 'API 引擎下尺寸由画质档 × 画幅推算，步数与强度不适用' },
+                '尺寸 ' + apiTargetSize(effectiveRatio, quality).text,
               )
             : [
           h(
@@ -2280,7 +2312,12 @@ window.__ModuleLoader__.load({
                   { key: '4k', label: '4K 大图', output: '2164×3848' },
                 ]
             ).map((item) =>
-              h('option', { key: item.key, value: item.key }, item.label + ' · ' + item.output),
+              // API 引擎不吃 ComfyUI 的 output 串（那是按 9:16 算死的），只显示档名，尺寸由引擎行提示实时算
+              h(
+                'option',
+                { key: item.key, value: item.key },
+                item.label + (engine === 'api' ? '' : ' · ' + item.output),
+              ),
             ),
             ),
           ),

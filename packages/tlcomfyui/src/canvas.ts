@@ -17,8 +17,10 @@ import path from 'node:path'
 
 import { QUALITY_KEYS, QUALITY_PRESETS, RATIO_LABELS, resolveQuality } from './graph.js'
 import {
+  API_MAX_AREA,
   API_SIZE_TABLE,
   ApiEngineError,
+  QUALITY_SHORT_EDGE,
   generateViaApi,
   parseModels,
   resolveApiKey,
@@ -124,9 +126,10 @@ interface Job {
   aspectRatio: string
   /** 采样进度：宿主 Node 没有全局 WebSocket 时永远停在 queued */
   progress: ProgressSnapshot
-  /** API 引擎实际用的模型与尺寸（本地任务为空） */
+  /** API 引擎实际用的模型、画质档与请求尺寸（本地任务为空） */
   apiModel?: string
   size?: string
+  quality?: string
   result?: Record<string, unknown>
   error?: { code: string; message: string; detail?: string; hint?: string }
 }
@@ -486,7 +489,9 @@ export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps)
 
     const ratio =
       typeof body.aspectRatio === 'string' && body.aspectRatio.trim() ? body.aspectRatio.trim() : config.defaultAspectRatio
-    const target = sizeForRatio(ratio)
+    const quality =
+      typeof body.quality === 'string' && body.quality.trim() ? body.quality.trim().toLowerCase() : config.defaultQuality
+    const target = sizeForRatio(ratio, quality)
 
     const job: Job = {
       id: randomUUID(),
@@ -497,6 +502,7 @@ export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps)
       aspectRatio: ratio,
       apiModel: requested,
       size: target.size,
+      quality,
       progress: { phase: 'queued', value: 0, max: 0, node: 'api' },
     }
     jobs.set(job.id, job)
@@ -534,10 +540,11 @@ export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps)
               revisedPrompt: image.revisedPrompt ?? null,
               ratioLabel: ratio,
               size: image.size,
+              requestedSize: target.size,
               width: image.width,
               height: image.height,
               cfg: null,
-              quality: null,
+              quality,
               elapsedMs: image.elapsedMs,
               seed: null,
               createdAt: new Date().toISOString(),
@@ -930,11 +937,15 @@ export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps)
             available: Boolean(key.key),
             keySource: key.source,
             keyEnv: key.envName,
-            hint: key.key ? '约 60 秒出图，尺寸由画幅就近映射' : `未检测到 ${key.envName}，API 引擎不可用`,
+            hint: key.key
+              ? '约 15-25 秒出图；该网关单图封顶约 1.57MP（≈1254²），4K 请用本地引擎'
+              : `未检测到 ${key.envName}，API 引擎不可用`,
             baseUrl: config.apiBaseUrl,
             models: apiModels,
             defaultModel: config.defaultApiModel,
             sizes: API_SIZE_TABLE,
+            shortEdges: QUALITY_SHORT_EDGE,
+            maxArea: API_MAX_AREA,
             running: runningBy('api'),
             maxConcurrent: MAX_CONCURRENT_API_JOBS,
             timeoutMs: config.apiTimeoutMs,

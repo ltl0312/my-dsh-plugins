@@ -47,8 +47,32 @@ export class ApiEngineError extends Error {
   }
 }
 
-/** 画幅 → 网关尺寸。实测该网关接受任意 W×H，但只用这三档最稳（也是 OpenAI 官方档位）。 */
-export function sizeForRatio(ratio: string): { width: number; height: number; size: string; note?: string } {
+/**
+ * 画质档 → 短边像素（面板展示用的「意图档位」）。
+ *
+ * 实测结论（media.a6api.net，2026-12）：**该网关把每张图的总像素封在约 1.57MP**，
+ * 与请求尺寸无关 —— 请求 2160x2160 / 3840x2160 回来的都是 1254x1254 级别的图，
+ * 请求 1024x1024 反而被放大到 1254x1254，16:9 请求 1664x936 回来 1672x941（面积恒等）。
+ * 所以 API 引擎拿不到真 4K；反应到请求上是「把意图档位夹到上限」，需要真 4K 时用本地 ComfyUI。
+ */
+export const QUALITY_SHORT_EDGE: Record<string, number> = { '1k': 1024, '2k': 1440, '4k': 2160 }
+
+/** 网关单图上限面积（实测 1:1 → 1254×1254） */
+export const API_MAX_AREA = 1254 * 1254
+
+const MAX_EDGE = 4096
+const MIN_EDGE = 256
+
+function snapEdge(value: number): number {
+  const rounded = Math.round(value / 32) * 32
+  return Math.max(MIN_EDGE, Math.min(MAX_EDGE, rounded))
+}
+
+/** 画幅 + 画质 → 网关尺寸（短边取画质档，长边按比例换算并对齐 32、上限 4096） */
+export function sizeForRatio(
+  ratio: string,
+  quality = '2k',
+): { width: number; height: number; size: string; note?: string } {
   const match = /^\s*(\d+(?:\.\d+)?)\s*[:x×/]\s*(\d+(?:\.\d+)?)\s*$/.exec(String(ratio || ''))
   let value = 1
   if (match) {
@@ -56,10 +80,38 @@ export function sizeForRatio(ratio: string): { width: number; height: number; si
     const h = Number(match[2])
     if (Number.isFinite(w) && Number.isFinite(h) && h > 0 && w > 0) value = w / h
   }
-  if (value < 0.85) return { width: 1024, height: 1536, size: '1024x1536' }
-  if (value <= 1.18) return { width: 1024, height: 1024, size: '1024x1024' }
-  const note = value > 2 ? 'API 只出 1:1 / 3:2 / 2:3 三档，超宽画幅按 3:2 出图' : undefined
-  return { width: 1536, height: 1024, size: '1536x1024', ...(note ? { note } : {}) }
+  const short = QUALITY_SHORT_EDGE[String(quality || '').toLowerCase()] ?? QUALITY_SHORT_EDGE['2k']
+  let width: number
+  let height: number
+  // 短边原样保留（2160 不是 32 的倍数，snap 会把 4K 方形顶成 2176），只对换算出来的长边取整
+  if (value === 1) {
+    width = short
+    height = short
+  } else if (value > 1) {
+    height = short
+    width = snapEdge(short * value)
+  } else {
+    width = short
+    height = snapEdge(short / value)
+  }
+  const notes: string[] = []
+  if ((value >= 1 ? Math.round(short * value) : Math.round(short / value)) > MAX_EDGE) {
+    notes.push(`长边上限 ${MAX_EDGE}px`)
+  }
+  // 面积夹到网关上限：超标就等比缩，缩完再取整（不加 32 对齐 —— 网关自己就是按面积等比归一）
+  if (width * height > API_MAX_AREA) {
+    const k = Math.sqrt(API_MAX_AREA / (width * height))
+    width = Math.max(MIN_EDGE, Math.round(width * k))
+    height = Math.max(MIN_EDGE, Math.round(height * k))
+    // 取整可能让面积溢出几十像素，逐像素回收到上限之下（宁可小一点也不要越界）
+    while (width * height > API_MAX_AREA) {
+      if (width >= height) width -= 1
+      else height -= 1
+    }
+    notes.push(`网关单图上限约 1.57MP，实际请求 ${width}×${height}；要真 4K 请切本地引擎`)
+  }
+  const note = notes.length > 0 ? notes.join('；') : undefined
+  return { width, height, size: `${width}x${height}`, ...(note ? { note } : {}) }
 }
 
 /** 面板展示用的三档尺寸表（客户端不再自己算） */
