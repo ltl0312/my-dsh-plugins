@@ -17,12 +17,13 @@ import path from 'node:path'
 
 import { QUALITY_KEYS, QUALITY_PRESETS, RATIO_LABELS, resolveQuality } from './graph.js'
 import {
-  API_MAX_AREA,
-  API_MODEL_CAPS,
+  API_MODEL_NOTES,
+  MAX_API_EDGE,
   API_SIZE_TABLE,
   ApiEngineError,
   QUALITY_SHORT_EDGE,
   editViaApi,
+  QUALITY_LONG_EDGE,
   generateViaApi,
   parseModels,
   resolveApiKey,
@@ -345,6 +346,14 @@ export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps)
 
     // 引擎分流：api 走云端网关，comfy 走本机。两条链路各自的并发闸分开算。
     if (body.engine === 'api') return startApiPaint(body, prompt)
+
+    // 8K 只有 API 引擎给得起：本机 6 GB 显存跑不动 7680 长边，直接挡掉而不是悄悄降级
+    if (typeof body.quality === 'string' && body.quality.toLowerCase().includes('8k')) {
+      return {
+        status: 400,
+        body: { error: '8K 仅 API 引擎支持', hint: '本地引擎请选 4K 档（显存不够跑 7680 长边）' },
+      }
+    }
 
     if (running() >= MAX_CONCURRENT_JOBS) {
       return {
@@ -1048,7 +1057,10 @@ export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps)
         optimizeAvailable: Boolean(deps.llm?.()),
         autoStartComfy: deps.autoStartComfy?.() ?? false,
         comfy: control ? control.snapshot() : null,
-        qualities: QUALITY_KEYS.map((key) => QUALITY_PRESETS[key]),
+        qualities: [
+          ...QUALITY_KEYS.map((key) => QUALITY_PRESETS[key]),
+          { key: '8k', megapixels: 0, upscale: false, label: '8K 巨图', output: '7680×4320（仅 API）', apiOnly: true },
+        ],
         defaultQuality: config.defaultQuality,
         defaultAspectRatio: config.defaultAspectRatio,
         megapixels: config.megapixels,
@@ -1082,15 +1094,16 @@ export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps)
             keySource: key.source,
             keyEnv: key.envName,
             hint: key.key
-              ? '约 15-25 秒出图；该网关单图封顶约 1.57MP（≈1254²），4K 请用本地引擎'
+              ? '约 20-90 秒出图；4K/8K 档直接按尺寸请求，实际返回多大以成图为准（部分上游路由会改写尺寸）'
               : `未检测到 ${key.envName}，API 引擎不可用`,
             baseUrl: config.apiBaseUrl,
             models: apiModels,
             defaultModel: config.defaultApiModel,
             sizes: API_SIZE_TABLE,
             shortEdges: QUALITY_SHORT_EDGE,
-            maxArea: API_MAX_AREA,
-            modelCaps: API_MODEL_CAPS,
+            maxEdge: MAX_API_EDGE,
+            longEdges: QUALITY_LONG_EDGE,
+            modelNotes: API_MODEL_NOTES,
             running: runningBy('api'),
             maxConcurrent: MAX_CONCURRENT_API_JOBS,
             timeoutMs: config.apiTimeoutMs,

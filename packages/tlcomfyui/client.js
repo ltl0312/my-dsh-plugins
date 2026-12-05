@@ -2409,8 +2409,9 @@ window.__ModuleLoader__.load({
       const apiInfo = config && config.engines && config.engines.api ? config.engines.api : null
       const apiAvailable = !!(apiInfo && apiInfo.available)
       const apiModels = apiInfo && Array.isArray(apiInfo.models) ? apiInfo.models : []
-      // 与后端 sizeForRatio 同款算法：短边取画质档、长边按比例换算并对齐 32、上限 4096
-      const apiShortEdges = (apiInfo && apiInfo.shortEdges) || { '1k': 1024, '2k': 1440, '4k': 2160 }
+      // 与后端 sizeForRatio 同款算法：长边取画质档（1k 1024 / 2k 2048 / 4k 3840 / 8k 7680），另一边按比例换算
+      const apiLongEdges = (apiInfo && apiInfo.longEdges) || { '1k': 1024, '2k': 2048, '4k': 3840, '8k': 7680 }
+      const apiMaxEdge = Number((apiInfo && apiInfo.maxEdge) || 8192)
       const apiTargetSize = (ratioKey, qualityKey) => {
         const matched = /^(\d+(?:\.\d+)?)\s*[:x×/]\s*(\d+(?:\.\d+)?)$/.exec(String(ratioKey || '1:1').trim())
         let value = 1
@@ -2420,25 +2421,19 @@ window.__ModuleLoader__.load({
           if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) value = w / h
         }
         const tier = String(qualityKey || '2k').toLowerCase()
-        const short = Number(apiShortEdges[tier]) || Number(apiShortEdges['2k']) || 1440
-        const snap = (input) => Math.max(256, Math.min(4096, Math.round(input / 32) * 32))
-        let width = value >= 1 ? snap(short * value) : short
-        let height = value >= 1 ? short : snap(short / value)
-        // 与后端同款面积夹：该网关单图封顶约 1.57MP，超过就等比缩（后端 sizeForRatio 的镜像算法）
-        // 上限是模型级的：grok-imagine-image 约 4.5MP，gpt-image 系约 1.57MP
-        const caps = apiInfo && Array.isArray(apiInfo.modelCaps) ? apiInfo.modelCaps : []
-        const picked = String(apiModel || (apiInfo && apiInfo.defaultModel) || '').toLowerCase()
-        const capHit = caps.find((cap) =>
-          cap && cap.prefix ? picked.indexOf(String(cap.prefix).toLowerCase()) === 0 : true,
-        )
-        const maxArea = Number((capHit && capHit.area) || (apiInfo && apiInfo.maxArea) || 1254 * 1254)
-        const capped = width * height > maxArea
-        if (capped) {
-          const k = Math.sqrt(maxArea / (width * height))
-          width = Math.max(256, Math.round(width * k))
-          height = Math.max(256, Math.round(height * k))
+        const longEdge = Number(apiLongEdges[tier]) || Number(apiLongEdges['2k']) || 2048
+        const snap = (input) => Math.max(256, Math.min(apiMaxEdge, Math.round(input / 16) * 16))
+        let width = value >= 1 ? snap(longEdge) : snap(longEdge * value)
+        let height = value >= 1 ? snap(longEdge / value) : snap(longEdge)
+        // 只做硬上限截断（8192），不再按面积夹 —— 实测 7680×4320 原样可出
+        let clamped = false
+        if (width > apiMaxEdge || height > apiMaxEdge) {
+          const k = apiMaxEdge / Math.max(width, height)
+          width = snap(width * k)
+          height = snap(height * k)
+          clamped = true
         }
-        return { width: width, height: height, capped: capped, text: width + '×' + height }
+        return { width: width, height: height, clamped: clamped, longEdge: longEdge, text: width + '×' + height }
       }
       const apiDefaultModel = apiInfo && apiInfo.defaultModel
         ? String(apiInfo.defaultModel)
@@ -2512,7 +2507,10 @@ window.__ModuleLoader__.load({
                 },
                 (() => {
                   const target = apiTargetSize(effectiveRatio, quality)
-                  return (target.capped ? '该模型上限 ' : '将请求 ') + target.text + (target.capped ? ' · 更大用放大' : '')
+                  return (
+                    '将请求 ' + target.text +
+                    (target.clamped ? ' · 已按 8192 上限截断' : tier === '8k' ? ' · 实测可出' : '')
+                  )
                 })(),
               )
             : null,
