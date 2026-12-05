@@ -670,7 +670,12 @@ window.__ModuleLoader__.load({
         const stage = stageRef.current
         if (!layer || !stage) return
         const view = viewRef.current
-        layer.style.transform = 'translate(' + view.x + 'px,' + view.y + 'px) scale(' + view.zoom + ')'
+        // 用 zoom 而不是 scale：zoom 会重新排版，卡片里的文字按最终字号重新栅格化，
+        // scale 则是先按 1x 画好再整体拉伸，缩小/放大都会发虚。
+        const zoomText = view.zoom.toFixed(4)
+        if (layer.style.zoom !== zoomText) layer.style.zoom = zoomText
+        // zoom 已把坐标系乘过 zoom，translate 需要除回去，保证屏幕位移仍是 view.x/view.y
+        layer.style.transform = 'translate(' + (view.x / view.zoom).toFixed(2) + 'px,' + (view.y / view.zoom).toFixed(2) + 'px)'
         const dot = Math.round(28 * view.zoom)
         const size = Math.max(2, Math.min(48, dot))
         const unit = Math.max(1, Math.round(size / 2))
