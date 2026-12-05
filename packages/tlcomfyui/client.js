@@ -2454,7 +2454,11 @@ window.__ModuleLoader__.load({
               className: 'tlc-seg-btn' + (engine === 'comfy' ? ' is-active' : ''),
               'aria-pressed': engine === 'comfy',
               title: '本地 ComfyUI：慢但免费，参数全可调',
-              onClick: () => setEngine('comfy'),
+              onClick: () => {
+                setEngine('comfy')
+                // 8K 档只有 API 引擎给得起，回到本地时退回 4K 避免必然的 400
+                setQuality((current) => (current === '8k' ? '4k' : current))
+              },
             },
             '本地',
           ),
@@ -2465,7 +2469,7 @@ window.__ModuleLoader__.load({
               'aria-pressed': engine === 'api',
               disabled: !apiAvailable,
               title: apiAvailable
-                ? 'API（' + (apiInfo.provider || 'gpt-image') + '）：约 20-40 秒出图，尺寸按画幅推算'
+                ? 'API（' + (apiInfo.provider || 'gpt-image') + '）：1K 约 15 秒、4K 45-75 秒、8K 70-170 秒，尺寸按画幅算'
                 : (apiInfo && apiInfo.hint) || '宿主里没有可用的 API 生图',
               onClick: () => setEngine('api'),
             },
@@ -2502,14 +2506,14 @@ window.__ModuleLoader__.load({
                 {
                   className: 'tlc-size-hint',
                   title:
-                    '短边取画质档（1K 1024 / 2K 1440 / 4K 2160），长边按画幅比例换算；' +
-                    '每个模型有单图面积上限（grok 约 4.5MP，gpt-image 约 1.6MP），超出会自动等比缩',
+                    '长边取画质档（1K 1024 / 2K 2048 / 4K 3840 / 8K 7680），另一边按画幅比例换算；' +
+                    '实测 7680×4320 原样可出，只有超过 8192 才会等比截断',
                 },
                 (() => {
                   const target = apiTargetSize(effectiveRatio, quality)
                   return (
                     '将请求 ' + target.text +
-                    (target.clamped ? ' · 已按 8192 上限截断' : tier === '8k' ? ' · 实测可出' : '')
+                    (target.clamped ? ' · 已按 8192 上限截断' : target.longEdge >= 7680 ? ' · 实测可出' : '')
                   )
                 })(),
               )
@@ -2694,8 +2698,11 @@ window.__ModuleLoader__.load({
               // API 引擎不吃 ComfyUI 的 output 串（那是按 9:16 算死的），只显示档名，尺寸由引擎行提示实时算
               h(
                 'option',
-                { key: item.key, value: item.key },
-                item.label + (engine === 'api' ? '' : ' · ' + item.output),
+                { key: item.key, value: item.key, disabled: Boolean(item.apiOnly) && engine !== 'api' },
+                item.label +
+                  (engine === 'api'
+                    ? ''
+                    : ' · ' + (item.apiOnly ? '仅 API' : item.output)),
               ),
             ),
             ),
