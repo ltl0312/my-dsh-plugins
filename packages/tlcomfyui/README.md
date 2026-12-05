@@ -62,6 +62,26 @@ dsh plugin --profile <profile> add dsh-plugin-tlcomfyui
 API 网关只用 OpenAI 兼容的图片接口，响应里的 `b64_json` 落盘成 PNG，随后照常写 `.meta.json` 侧车
 （`engine` / `model` / `revisedPrompt` / `size` / `width` / `height` / `elapsedMs`）。
 
+### 切换生图提供商 / 模型自动识别
+
+面板的「提供商」下拉列的是 **DSH 自己的模型商配置**（`~/.dsh/profiles/*/cordis.patch.yml` 与 `~/.dsh/cordis.patch.yml` 的 `providers` 段），不是插件里另抄一份。
+
+- 选中某个 provider 后，插件用它的 `baseURL` + `apiKeyEnv` 直连网关，模型白名单也换成该 provider 声明的清单。
+- 点「提供商」下拉的瞬间会打一次 `GET {baseURL}/models`，按 `supported_endpoint_types` 里有没有 `image-generation` 自动筛出生图模型；网关不给这个字段时退回按 id 正则（`gpt-image|imagine|flux|dall-e|seedream|qwen-image|…`）匹配。
+- 缺密钥的 provider 在下拉里显示「（缺 KEY）」且不可选；切换成功状态条会报「已从 X 发现 N 个生图模型（共 M 个模型）」。
+- 模型项后缀「· 可 8K」/「· ≤2816」来自尺寸能力表；选中的模型撑不住 8K 档时，质量下拉的 8K 会置灰并显示「· 该模型不给 8K」。
+
+### 尺寸能力表：为什么不调生成也能知道上限
+
+网关**没有**尺寸元数据可用：`GET /v1/models` 只回 `id / object / created / owned_by / supported_endpoint_types`，`GET /v1/models/<id>` 直接 `model_not_found`。所以能力表是三层叠加：
+
+1. **内置实测表**（`src/providers.ts` 的 `MODEL_CAP_SEEDS`）：`gpt-image-2.5-sunburst` → 7680 长边（实测 7680×4320 成功，68 s / 24.8 MB），`2.6-flare` / `2.6-sunburst` / `2.5` / `2.5-flare` / `2` → 3840，`gpt-image-1` → 1792，`grok-imagine-image` → 2816，`flux-3-image` → 上游拒绝。
+2. **运行期学习**：每次 API 出图成功，把「请求尺寸 → 实回尺寸」写进 `<outputDir>/.model-caps.json`（`{version:1, models:{<model>:{maxWidth,maxHeight,seen[≤8],updatedAt}}}`），相同模型取历史最大值，不会把已知上限改小。
+3. **未知模型**：显示「未知（未实测）」，允许请求但不承诺 8K。
+
+要精确拿到某个陌生模型的上限，只有一条路：真跑一张并读回 PNG 头。最小成本做法是让提示词极短、尺寸取 256 长边（约 ¥0.0x/张），插件会在出图后自动记进上面的能力表。
+
+
 ### 接别的网关
 
 ```yml

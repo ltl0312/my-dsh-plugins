@@ -11,6 +11,7 @@
 // 所以这条 prefix 一定先于 SPA 兜底命中，不会把界面路由吃掉。
 
 import { randomUUID } from 'node:crypto'
+import { writeFileSync } from 'node:fs'
 import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
@@ -31,6 +32,7 @@ import {
 } from './api-engine.js'
 import type { ComfyState } from './comfyui-process.js'
 import { optimizePrompt, type LlmLike } from './optimize.js'
+import { capTextFor, discoverProviders, looksLikeImageModel, pickImageModels, readCaps, recordCap } from './providers.js'
 import { runPaint } from './pipeline.js'
 import { watchProgress, type ProgressSnapshot } from './progress.js'
 import { ComfyError, type PaintArgs, type ResolvedConfig } from './types.js'
@@ -310,6 +312,27 @@ function describe(error: unknown): { code: string; message: string; detail?: str
  *   GET  {prefix}/job?id=<jobId>    查询任务状态
  */
 export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps): () => void {
+  // ---- 提供商发现（缓存 10 分钟；读 profile 的 cordis.patch.yml，只读不写） ----
+  let providerCacheAt = 0
+  let providerCacheList = discoverProviders()
+  const listProviders = () => {
+    if (Date.now() - providerCacheAt > 10 * 60 * 1000) {
+      providerCacheList = discoverProviders()
+      providerCacheAt = Date.now()
+    }
+    return providerCacheList
+  }
+  const gatewayModels = new Map<string, { at: number; models: string[] }>()
+  const capsFile = () => path.join(deps.config().outputDir, '.model-caps.json')
+  const providerModels = (providerId: string): string[] => {
+    const cached = gatewayModels.get(providerId)
+    if (cached && Date.now() - cached.at < 10 * 60 * 1000) return cached.models
+    const declared = listProviders().find((entry) => entry.id === providerId)?.declaredModels ?? []
+    const fromDeclared = declared.filter((id) => looksLikeImageModel(id))
+    if (fromDeclared.length > 0) return fromDeclared
+    return providerId === 'gpt-image' ? parseModels(deps.config().apiModels) : []
+  }
+
   const jobs = new Map<string, Job>()
   const controllers = new Map<string, AbortController>()
 
@@ -481,7 +504,17 @@ export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps)
    */
   const startApiPaint = (body: Record<string, unknown>, prompt: string): { status: number; body: unknown } => {
     const config = deps.config()
-    const key = resolveApiKey({ explicit: config.apiKey, envName: config.apiKeyEnv })
+    const providerId =
+      typeof body.provider === 'string' && body.provider.trim() ? body.provider.trim() : 'gpt-image'
+    const provider = listProviders().find((entry) => entry.id === providerId)
+    if (!provider && providerId !== 'gpt-image') {
+      return {
+        status: 400,
+        body: { error: `未知的生图提供商：${providerId}`, providers: listProviders().map((entry) => entry.id) },
+      }
+    }
+    const baseUrl = (provider?.baseUrl || config.apiBaseUrl).replace(/\/+$/, '')
+    const key = resolveApiKey({ explicit: config.apiKey, envName: provider?.keyEnv || config.apiKeyEnv })
     if (!key.key) {
       return {
         status: 503,
@@ -492,7 +525,7 @@ export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps)
       }
     }
 
-    const models = parseModels(config.apiModels)
+    const models = providerModels(providerId)
     const requested = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : config.defaultApiModel
     if (models.length > 0 && !models.includes(requested)) {
       return { status: 400, body: { error: `未知的生图模型：${requested}`, models } }
@@ -535,7 +568,7 @@ export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps)
       job.progress = { phase: 'running', value: 0, max: 0, node: 'api' }
       try {
         const image = await generateViaApi({
-          baseUrl: config.apiBaseUrl,
+          baseUrl,
           apiKey: key.key as string,
           model: requested,
           prompt,
@@ -553,6 +586,8 @@ export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps)
           JSON.stringify(
             {
               engine: 'api',
+              provider: providerId,
+              baseUrl,
               model: image.model,
               prompt,
               revisedPrompt: image.revisedPrompt ?? null,
@@ -572,6 +607,11 @@ export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps)
           ),
         ).catch(() => undefined)
 
+        try {
+          recordCap(capsFile(), requested, image.width, image.height, (target, text) => writeFileSync(target, text, 'utf8'))
+        } catch {
+          /* 能力缓存只是提示，写不了不影响出图 */
+        }
         job.state = 'done'
         job.progress = { phase: 'done', value: 1, max: 1, node: 'api' }
         job.result = {
@@ -582,6 +622,7 @@ export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps)
           baseWidth: target.width,
           baseHeight: target.height,
           engine: 'api',
+          provider: providerId,
           model: image.model,
           size: image.size,
           ratioLabel: ratio,
@@ -1090,6 +1131,30 @@ export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps)
             id: 'api',
             label: 'API 生图',
             provider: 'gpt-image',
+            providers: listProviders().map((entry) => {
+              const entryKey = resolveApiKey({ explicit: config.apiKey, envName: entry.keyEnv })
+              const ids = providerModels(entry.id)
+              return {
+                id: entry.id,
+                label: entry.label,
+                baseUrl: entry.baseUrl,
+                keyEnv: entry.keyEnv,
+                available: Boolean(entryKey.key),
+                keySource: entryKey.source,
+                defaultModel: entry.id === 'gpt-image' ? config.defaultApiModel : ids[0] || '',
+                models: ids.map((id) => {
+                  const cap = capTextFor(id, readCaps(capsFile()))
+                  return {
+                    id,
+                    label: id,
+                    capText: cap.capText,
+                    maxEdge: cap.maxEdge ?? null,
+                    supports8k: cap.supports8k,
+                  }
+                }),
+              }
+            }),
+            caps: readCaps(capsFile()).models,
             available: Boolean(key.key),
             keySource: key.source,
             keyEnv: key.envName,
@@ -1111,6 +1176,51 @@ export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps)
         },
         busy: running() >= MAX_CONCURRENT_JOBS,
       })
+    }
+
+    if (sub === '/api-models') {
+      if (request.method !== 'GET' && request.method !== 'HEAD') return json({ error: 'method' }, 405)
+      const providerId =
+        typeof url.searchParams.get('provider') === 'string' && url.searchParams.get('provider')
+          ? String(url.searchParams.get('provider'))
+          : 'gpt-image'
+      const entry = listProviders().find((item) => item.id === providerId)
+      if (!entry) return json({ error: `未知的生图提供商：${providerId}` }, 400)
+      const entryKey = resolveApiKey({ explicit: config.apiKey, envName: entry.keyEnv })
+      if (!entryKey.key) {
+        return json({ provider: providerId, source: 'declared', models: providerModels(providerId).map((id) => ({ id, label: id })), error: `未检测到 ${entry.keyEnv}` })
+      }
+      const baseUrl = entry.baseUrl.replace(/\/+$/, '')
+      try {
+        const response = await fetch(`${baseUrl}/models`, {
+          headers: { authorization: `Bearer ${entryKey.key}` },
+          signal: AbortSignal.timeout(8000),
+        })
+        const payload = await response.json().catch(() => null)
+        const ids = pickImageModels(payload)
+        gatewayModels.set(providerId, { at: Date.now(), models: ids })
+        const caps = readCaps(capsFile())
+        return json({
+          provider: providerId,
+          source: 'gateway',
+          total: Array.isArray((payload as { data?: unknown[] } | null)?.data) ? (payload as { data: unknown[] }).data.length : 0,
+          models: ids.map((id) => {
+            const cap = capTextFor(id, caps)
+            return { id, label: id, capText: cap.capText, maxEdge: cap.maxEdge ?? null, supports8k: cap.supports8k }
+          }),
+        })
+      } catch (error) {
+        const caps = readCaps(capsFile())
+        return json({
+          provider: providerId,
+          source: 'declared',
+          error: error instanceof Error ? error.message : String(error),
+          models: providerModels(providerId).map((id) => {
+            const cap = capTextFor(id, caps)
+            return { id, label: id, capText: cap.capText, maxEdge: cap.maxEdge ?? null, supports8k: cap.supports8k }
+          }),
+        })
+      }
     }
 
     if (sub === '/trash') {

@@ -586,6 +586,8 @@ window.__ModuleLoader__.load({
       // 生图引擎：comfy = 本机 ComfyUI；api = 宿主 gpt-image 提供商（/v1/images/generations）
       const [engine, setEngine] = useState('comfy')
       const [apiModel, setApiModel] = useState('')
+      const [apiProvider, setApiProvider] = useState('')
+      const [liveModels, setLiveModels] = useState(null)
       // 软删除撤销条：6 秒内点撤销 / Ctrl+Z 可以把文件从 output/.trash 搬回来
       const [undo, setUndo] = useState(null)
       const undoRef = useRef(null)
@@ -1429,6 +1431,7 @@ window.__ModuleLoader__.load({
                     prompt,
                     size: nearestApiSize(tileW, tileH),
                     model: apiModel || undefined,
+                    provider: apiProvider || undefined,
                   }),
                 })
                 const pieceImage = await loadImageForUpscale(answer.data)
@@ -1940,6 +1943,8 @@ window.__ModuleLoader__.load({
           quality: options.quality || quality,
         }
         if (useApi) {
+          const provider = apiProvider || (apiInfo && apiInfo.provider) || ''
+          if (provider) payload.provider = provider
           const model = String(options.model || apiModel || (apiInfo && apiInfo.defaultModel) || '')
           if (model) payload.model = model
         } else {
@@ -2040,6 +2045,31 @@ window.__ModuleLoader__.load({
         if (optimized.positive) setPrompt(optimized.positive)
         if (optimized.negative) setNegative(optimized.negative)
       }, [optimized])
+
+      // 切提供商：先切本地配置里的模型清单，再问网关要一次「真正能生图的模型」
+      const switchProvider = useCallback(async (nextId) => {
+        const providers =
+          config && config.engines && config.engines.api && Array.isArray(config.engines.api.providers)
+            ? config.engines.api.providers
+            : []
+        const next = providers.find((item) => item && item.id === nextId) || null
+        setApiProvider(nextId)
+        setApiModel((next && next.defaultModel) || '')
+        setLiveModels(null)
+        try {
+          const data = await api('/api-models?provider=' + encodeURIComponent(nextId))
+          if (data && Array.isArray(data.models) && data.models.length > 0) {
+            setLiveModels({ provider: nextId, models: data.models })
+            if (data.source === 'gateway') {
+              setStatus('info', '已从 ' + nextId + ' 发现 ' + data.models.length + ' 个生图模型（共 ' + (data.total || 0) + ' 个模型）')
+            } else if (data.error) {
+              setStatus('warn', '网关模型清单不可用：' + data.error + '（仍可用 profile 里声明的模型）')
+            }
+          }
+        } catch (error) {
+          setStatus('warn', '网关模型清单探测失败：' + (error && error.message ? error.message : String(error)))
+        }
+      }, [config])
 
       // ── 渲染 ──
       const stageStyle = {
@@ -2441,6 +2471,26 @@ window.__ModuleLoader__.load({
           ? String(apiModels[0].id)
           : ''
       const activeModel = apiModel || apiDefaultModel
+      const apiProviders = (apiInfo && Array.isArray(apiInfo.providers) ? apiInfo.providers : []).filter(
+        (item) => item && item.id,
+      )
+      const activeProviderId =
+        apiProvider || (apiInfo && apiInfo.provider) || (apiProviders[0] && apiProviders[0].id) || 'gpt-image'
+      const activeProvider = apiProviders.find((item) => item.id === activeProviderId) || null
+      const modelOptions =
+        liveModels && liveModels.provider === activeProviderId && Array.isArray(liveModels.models) && liveModels.models.length > 0
+          ? liveModels.models
+          : activeProvider && Array.isArray(activeProvider.models) && activeProvider.models.length > 0
+            ? activeProvider.models
+            : apiModels.map((item) => ({ id: item.id, label: item.label || item.id }))
+      const capSuffix = (item) => {
+        if (!item) return ''
+        if (item.supports8k) return ' · 可 8K'
+        if (typeof item.maxEdge === 'number' && item.maxEdge > 0) return ' · ≤' + item.maxEdge
+        if (item.capText && /未知/.test(String(item.capText))) return ''
+        return ''
+      }
+      const activeCap = modelOptions.find((item) => item.id === activeModel) || null
       const engineRow = h(
         'div',
         { className: 'tlc-toolbar-row tlc-engine-row' },
@@ -2476,10 +2526,37 @@ window.__ModuleLoader__.load({
             'API',
           ),
         ),
-        engine === 'api' && apiModels.length > 0
+        engine === 'api' && apiProviders.length > 1
           ? h(
               'label',
-              { className: 'tlc-field', title: 'API 引擎下可用的生图模型' },
+              {
+                className: 'tlc-field',
+                title: '提供商来自 DSH profile 的 providers 段（含 baseURL 与 apiKeyEnv）；缺密钥的会置灰',
+              },
+              h('span', null, '提供商'),
+              h(
+                'select',
+                {
+                  className: 'tlc-input tlc-select tlc-provider',
+                  value: activeProviderId,
+                  onChange: (event) => {
+                    void switchProvider(event.target.value)
+                  },
+                },
+                apiProviders.map((item) =>
+                  h(
+                    'option',
+                    { key: item.id, value: item.id, disabled: !item.available },
+                    item.id + (item.available ? '' : '（缺 ' + (item.keyEnv || 'key') + '）'),
+                  ),
+                ),
+              ),
+            )
+          : null,
+        engine === 'api' && modelOptions.length > 0
+          ? h(
+              'label',
+              { className: 'tlc-field', title: 'API 引擎下可用的生图模型；后缀是实测/声明的尺寸能力' },
               h('span', null, '模型'),
               h(
                 'select',
@@ -2488,8 +2565,8 @@ window.__ModuleLoader__.load({
                   value: activeModel,
                   onChange: (event) => setApiModel(event.target.value),
                 },
-                apiModels.map((item) =>
-                  h('option', { key: item.id, value: item.id }, String(item.label || item.id)),
+                modelOptions.map((item) =>
+                  h('option', { key: item.id, value: item.id }, String(item.label || item.id) + capSuffix(item)),
                 ),
               ),
             )
@@ -2511,9 +2588,11 @@ window.__ModuleLoader__.load({
                 },
                 (() => {
                   const target = apiTargetSize(effectiveRatio, quality)
+                  const capNote = activeCap && activeCap.supports8k ? ' · 该模型可 8K' : activeCap && typeof activeCap.maxEdge === 'number' && activeCap.maxEdge > 0 ? ' · 该模型 ≤' + activeCap.maxEdge : ''
                   return (
                     '将请求 ' + target.text +
-                    (target.clamped ? ' · 已按 8192 上限截断' : target.longEdge >= 7680 ? ' · 实测可出' : '')
+                    (target.clamped ? ' · 已按 8192 上限截断' : target.longEdge >= 7680 ? ' · 实测可出' : '') +
+                    capNote
                   )
                 })(),
               )
@@ -2698,10 +2777,18 @@ window.__ModuleLoader__.load({
               // API 引擎不吃 ComfyUI 的 output 串（那是按 9:16 算死的），只显示档名，尺寸由引擎行提示实时算
               h(
                 'option',
-                { key: item.key, value: item.key, disabled: Boolean(item.apiOnly) && engine !== 'api' },
+                {
+                  key: item.key,
+                  value: item.key,
+                  disabled:
+                    (Boolean(item.apiOnly) && engine !== 'api') ||
+                    (engine === 'api' && item.key === '8k' && activeCap && activeCap.supports8k === false),
+                },
                 item.label +
                   (engine === 'api'
-                    ? ''
+                    ? item.key === '8k' && activeCap && activeCap.supports8k === false
+                      ? ' · 该模型不给 8K'
+                      : ''
                     : ' · ' + (item.apiOnly ? '仅 API' : item.output)),
               ),
             ),
@@ -3667,6 +3754,7 @@ body.tlcomfyui-busy .tlc-spin{animation-play-state:running !important}
 .tlc-seg-btn:hover:not(.is-active):not(:disabled){background:color-mix(in srgb,var(--dsw-alias-label-primary) 6%,transparent);color:var(--dsw-alias-label-primary)}
 .tlc-seg-btn.is-active{font-weight:600;color:var(--dsw-alias-label-primary);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 12%,var(--tlc-base));box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--dsw-alias-brand-primary) 55%,transparent)}
 .tlc-seg-btn:disabled{opacity:.45;cursor:default}
+.tlc-provider{width:132px}
 .tlc-model{min-width:186px;max-width:240px}
 .tlc-engine-note{display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--dsw-alias-label-secondary);white-space:nowrap}
 .tlc-size-hint{font-size:11px;color:var(--dsw-alias-label-secondary);white-space:nowrap;font-variant-numeric:tabular-nums}
