@@ -368,6 +368,15 @@ window.__ModuleLoader__.load({
       ])
     }
 
+    function IconScale({ size }) {
+      return svg({ size }, [
+        h('path', { key: 'a', d: 'M4 9V4h5' }),
+        h('path', { key: 'b', d: 'M20 15v5h-5' }),
+        h('path', { key: 'c', d: 'm4 4 5.5 5.5' }),
+        h('path', { key: 'd', d: 'm20 20-5.5-5.5' }),
+      ])
+    }
+
     function IconHide({ size }) {
       return svg({ size }, [
         h('path', { key: 'a', d: 'M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6z' }),
@@ -375,6 +384,62 @@ window.__ModuleLoader__.load({
       ])
     }
 
+    /** 放大档位：4K / 8K 按长边算，「2×」按倍数算 */
+    const UPSCALE_PRESETS = {
+      '4k': { key: '4k', label: '4K（长边 3840）', edge: 3840 },
+      '8k': { key: '8k', label: '8K（长边 7680）', edge: 7680 },
+      '2x': { key: '2x', label: '2× 原尺寸', factor: 2 },
+    }
+
+    /** Chromium 单画布最长边安全上限（再大直接 toDataURL 会失败） */
+    const MAX_UPSCALE_EDGE = 8192
+
+    function loadImageForUpscale(url) {
+      return new Promise((resolve, reject) => {
+        const image = new Image()
+        image.onload = () => resolve(image)
+        image.onerror = () => reject(new Error('原图加载失败'))
+        image.src = url
+      })
+    }
+
+    /**
+     * 渐进式重采样：一步拉满会糊，先逐级 2× 放大到接近目标，再一次性落到精确尺寸，
+     * 边缘与高频细节比单次 drawImage 明显干净。返回 PNG dataURL。
+     */
+    function resampleImage(image, width, height) {
+      const sourceW = image.naturalWidth || image.width
+      const sourceH = image.naturalHeight || image.height
+      let canvas = document.createElement('canvas')
+      canvas.width = sourceW
+      canvas.height = sourceH
+      let ctx = canvas.getContext('2d')
+      ctx.imageSmoothingEnabled = true
+      ctx.imageSmoothingQuality = 'high'
+      ctx.drawImage(image, 0, 0)
+
+      while (canvas.width * 2 <= width && canvas.height * 2 <= height) {
+        const next = document.createElement('canvas')
+        next.width = canvas.width * 2
+        next.height = canvas.height * 2
+        const nextCtx = next.getContext('2d')
+        nextCtx.imageSmoothingEnabled = true
+        nextCtx.imageSmoothingQuality = 'high'
+        nextCtx.drawImage(canvas, 0, 0, next.width, next.height)
+        canvas = next
+      }
+
+      const out = document.createElement('canvas')
+      out.width = width
+      out.height = height
+      ctx = out.getContext('2d')
+      ctx.imageSmoothingEnabled = true
+      ctx.imageSmoothingQuality = 'high'
+      ctx.drawImage(canvas, 0, 0, width, height)
+      return out.toDataURL('image/png')
+    }
+
+    // ── 画布页 ───────────────────────────────────────────────────────────
     // ── 画布页 ───────────────────────────────────────────────────────────
 
     function CanvasPanel() {
@@ -418,6 +483,9 @@ window.__ModuleLoader__.load({
       const undoRef = useRef(null)
       undoRef.current = undo
       const undoSeq = useRef(0)
+      // 放大任务（同一时间只跑一个，8K 重采样吃内存）
+      const [upscaling, setUpscaling] = useState(null)
+      const upscalingRef = useRef(false)
       const [background, setBackground] = useState('dot')
       const [hidden, setHidden] = useState(() => readHidden())
       const [confirming, setConfirming] = useState(null)
@@ -1121,6 +1189,69 @@ window.__ModuleLoader__.load({
       )
 
       /** 把监护状态写进两处（state 给渲染、ref 给回调里读最新值） */
+      // ── 放大：本地 Canvas 重采样 → POST /save-image 落盘 → 挂回画布 ──
+      const upscaleNode = useCallback(
+        async (node, preset) => {
+          if (!node || upscalingRef.current) return
+          const target = UPSCALE_PRESETS[preset] || UPSCALE_PRESETS['4k']
+          upscalingRef.current = true
+          setUpscaling({ file: node.file, label: target.label })
+          setStatus({ kind: 'busy', text: '正在放大到 ' + target.label + '…（本地重采样，不经过 ComfyUI）' })
+          try {
+            const image = await loadImageForUpscale(fileHref(node.file))
+            const sourceW = image.naturalWidth || image.width
+            const sourceH = image.naturalHeight || image.height
+            if (!sourceW || !sourceH) throw new Error('读不到原图尺寸')
+            const longEdge = Math.max(sourceW, sourceH)
+            const wanted = target.edge ? target.edge : Math.round(longEdge * target.factor)
+            if (wanted <= longEdge * 1.02) {
+              throw new Error('原图已经是 ' + sourceW + '×' + sourceH + '，不小于 ' + target.label)
+            }
+            if (wanted > MAX_UPSCALE_EDGE) throw new Error('超过画布渲染上限 ' + MAX_UPSCALE_EDGE + 'px')
+            const scale = wanted / longEdge
+            const width = Math.round(sourceW * scale)
+            const height = Math.round(sourceH * scale)
+            // 让出一次事件循环，先把「正在放大」画出来再阻塞重采样
+            await new Promise((resolve) => setTimeout(resolve, 16))
+            const dataUrl = resampleImage(image, width, height)
+            const saved = await api('/save-image', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                data: dataUrl,
+                source: node.file,
+                label: target.label,
+                scale: Number(scale.toFixed(3)),
+              }),
+            })
+            await refreshGallery({ fit: false })
+            const placed = (nodesRef.current || []).find((item) => item.file === saved.file)
+            if (placed) {
+              const rest = { ...placed, x: node.x + (node.w || 360) + 48, y: node.y }
+              setNodes((prev) => {
+                const next = prev.map((item) => (item.file === saved.file ? rest : item))
+                writeStore(next, viewRef.current)
+                return next
+              })
+              setSelected(placed.id)
+              focusNode(rest)
+            }
+            setStatus({
+              kind: 'ok',
+              text:
+                '已放大到 ' + saved.width + '×' + saved.height +
+                '（' + target.label + '，' + formatBytes(saved.bytes) + '）',
+            })
+          } catch (error) {
+            setStatus({ kind: 'error', text: '放大失败：' + error.message })
+          } finally {
+            upscalingRef.current = false
+            setUpscaling(null)
+          }
+        },
+        [fileHref, focusNode, refreshGallery],
+      )
+
       const applyComfy = useCallback((state) => {
         if (!state || typeof state !== 'object') return state
         comfyRef.current = state
@@ -2052,7 +2183,13 @@ window.__ModuleLoader__.load({
         let width = value >= 1 ? snap(short * value) : short
         let height = value >= 1 ? short : snap(short / value)
         // 与后端同款面积夹：该网关单图封顶约 1.57MP，超过就等比缩（后端 sizeForRatio 的镜像算法）
-        const maxArea = Number((apiInfo && apiInfo.maxArea) || 1254 * 1254)
+        // 上限是模型级的：grok-imagine-image 约 4.5MP，gpt-image 系约 1.57MP
+        const caps = apiInfo && Array.isArray(apiInfo.modelCaps) ? apiInfo.modelCaps : []
+        const picked = String(apiModel || (apiInfo && apiInfo.defaultModel) || '').toLowerCase()
+        const capHit = caps.find((cap) =>
+          cap && cap.prefix ? picked.indexOf(String(cap.prefix).toLowerCase()) === 0 : true,
+        )
+        const maxArea = Number((capHit && capHit.area) || (apiInfo && apiInfo.maxArea) || 1254 * 1254)
         const capped = width * height > maxArea
         if (capped) {
           const k = Math.sqrt(maxArea / (width * height))
@@ -2127,11 +2264,13 @@ window.__ModuleLoader__.load({
                 'span',
                 {
                   className: 'tlc-size-hint',
-                  title: '短边取画质档（1K 1024 / 2K 1440 / 4K 2160），长边按画幅比例换算',
+                  title:
+                    '短边取画质档（1K 1024 / 2K 1440 / 4K 2160），长边按画幅比例换算；' +
+                    '每个模型有单图面积上限（grok 约 4.5MP，gpt-image 约 1.6MP），超出会自动等比缩',
                 },
                 (() => {
                   const target = apiTargetSize(effectiveRatio, quality)
-                  return (target.capped ? '网关限 ' : '将请求 ') + target.text
+                  return (target.capped ? '该模型上限 ' : '将请求 ') + target.text + (target.capped ? ' · 更大用放大' : '')
                 })(),
               )
             : null,
@@ -2892,6 +3031,28 @@ window.__ModuleLoader__.load({
                 'button',
                 {
                   className: 'tlc-button',
+                  title: '本地 Canvas 重采样放大到 4K，不经过 ComfyUI、不调用 API',
+                  disabled: Boolean(upscaling),
+                  onClick: () => upscaleNode(detailNode, '4k'),
+                },
+                h(IconScale, { size: 14 }),
+                h('span', null, upscaling ? '放大中…' : '放大 4K'),
+              ),
+              h(
+                'button',
+                {
+                  className: 'tlc-button',
+                  title: '本地 Canvas 重采样放大到 8K（长边 7680，体积较大）',
+                  disabled: Boolean(upscaling),
+                  onClick: () => upscaleNode(detailNode, '8k'),
+                },
+                h(IconScale, { size: 14 }),
+                h('span', null, '放大 8K'),
+              ),
+              h(
+                'button',
+                {
+                  className: 'tlc-button',
                   onClick: () => {
                     dropNode(detailNode.file, { hide: true })
                     setStatus({ kind: 'idle', text: '已从画布移除（文件仍在磁盘上）' })
@@ -2960,6 +3121,14 @@ window.__ModuleLoader__.load({
                   menuItem('带回输入框', () => setPrompt(menuNode.prompt || ''), { disabled: !menuNode.prompt }),
                   menuItem('复制提示词', () => copyPrompt(menuNode.prompt), { disabled: !menuNode.prompt }),
                   menuSep('s1'),
+                  menuItem(upscaling ? '放大中…' : '放大到 4K', () => upscaleNode(menuNode, '4k'), {
+                    disabled: Boolean(upscaling),
+                  }),
+                  menuItem(upscaling ? '放大中…' : '放大到 8K', () => upscaleNode(menuNode, '8k'), {
+                    disabled: Boolean(upscaling),
+                  }),
+                  menuItem('放大 2×', () => upscaleNode(menuNode, '2x'), { disabled: Boolean(upscaling) }),
+                  menuSep('s1b'),
                   menuItem('下载', () => downloadImage(menuNode.file)),
                   menuItem('另存为…', () => saveImageAs(menuNode.file)),
                   menuSep('s2'),

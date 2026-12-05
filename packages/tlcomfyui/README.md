@@ -24,13 +24,35 @@ dsh plugin --profile <profile> add dsh-plugin-tlcomfyui
 | 需要 | ComfyUI 在跑（`autoStartComfy` 可自动拉起） | 密钥（`apiKeyEnv` 指向的环境变量，或 `~/.dsh/.credentials.yaml` 同名键，或明文 `apiKey`） |
 | 并发 | 1（显存只能跑一张） | 3（`MAX_CONCURRENT_API_JOBS`） |
 | 可控参数 | 步数 / CFG / 质量档 / 超分 / 负向词 | 模型 / 画质档 × 画幅换算尺寸（`1k` 短边 1024、`2k` 1440、`4k` 2160，再夹到网关面积上限） |
-| 分辨率上限 | 真 4K（`2164×3848`） | **约 1.57MP**（`1254×1254` / `1671×941`），网关把每张图的总像素封顶，与请求尺寸无关 |
+| 分辨率上限 | 真 4K（`2164×3848`） | 模型级：`gpt-image-*` 约 1.57MP（`1254×1254` / `1671×941`），`grok-imagine-image` 约 4.46MP（`2816×1584` / `2048×2048`） |
 | 耗时 | 4K + 超分约 3–5 分钟 | 实测 15–25 秒，超时 `apiTimeoutMs` 默认 180s |
 
 面板第一行是引擎分段控件（本地 / API）。切到 API 时：ComfyUI 状态胶囊降级为「不可用」，
 步数滑杆与强度选择被一行「尺寸按画幅自动计算」替代，模型下拉出现；切回本地时原位恢复。
 
-> 关于「API 没有 4K」：该网关（`media.a6api.net`）把单图总像素恒定在约 1.57MP —— 请求 `2160x2160` 回来 `1254x1254`，请求 `1024x1024` 反而被放大到 `1254x1254`，`1536x1024` 才原样返回。插件因此把请求尺寸夹到上限并在面板上标「网关限 W×H」，需要真 4K / 超分请切回本地 ComfyUI 引擎。
+### API 引擎怎么拿 4K / 8K
+
+单次 `/v1/images/generations` 的上限是**模型级**的，实测（读回 PNG 头的真实宽高）：
+
+| 模型 | 请求 | 实回 | 面积 |
+|---|---|---|---|
+| `gpt-image-2.6-sunburst` / `-2` / `-1` / `-1.5` / `-2.5-flare` | `2160x2160` | `1254x1254` | 1.57MP |
+| 同上 | `1024x1792` | `948x1659` | 1.57MP |
+| `grok-imagine-image` | `3840x2160` | `2816x1584` | 4.46MP |
+| `grok-imagine-image` | `4096x4096` | `2048x2048` | 4.19MP |
+
+请求再大也不会更清晰 —— 上游按面积等比归一。所以插件把请求夹到该模型上限，并在引擎行标「该模型上限 W×H · 更大用放大」。
+想要真 4K / 8K，按需要选一条：
+
+1. **画布「放大」（推荐，已内置）**：卡片右键菜单或详情面板 →「放大 4K」/「放大 8K」/「放大 2×」。
+   走浏览器 Canvas 的渐进式 2× 重采样（`imageSmoothingQuality: 'high'`），**不经过 ComfyUI、不调 API、不烧额度**，
+   单张 2–6 秒，产物落盘为 `<prefix>_up_<时间戳>_<随机>.png` 并自动挂回画布右侧。
+   这是插值放大：尺寸真实、边缘干净，但不会凭空长出新的纹理。
+2. **换 `grok-imagine-image`**：模型下拉里选它，直接拿到 `2816×1584`（4.46MP），比 gpt-image 的 1.57MP 大一倍多，
+   再叠一层画布放大就到 4K/8K。侧车里的 `model` 会记下是哪个模型。
+3. **分块重绘（可选，未内置）**：`POST /v1/images/edits` 已验证可用（multipart：`model` / `prompt` / `size` / `image`=PNG Blob，
+   实测输入 `1254x1254` → 输出 `1536x1024`、27s）。把原图切 2×2 或 3×3 瓦片，每片带上下文重绘再拼回去，能得到**新细节**；
+   代价是 N 次调用、接缝需要羽化。插件没有内置这条路线（要在浏览器里切图、服务端无图像库）。
 
 API 网关只用 OpenAI 兼容的图片接口，响应里的 `b64_json` 落盘成 PNG，随后照常写 `.meta.json` 侧车
 （`engine` / `model` / `revisedPrompt` / `size` / `width` / `height` / `elapsedMs`）。
@@ -54,6 +76,7 @@ tlcomfyui:
 - **生成**：提示词（`Ctrl/⌘+Enter` 直接出图）、画幅、质量档、模型、强度；任务卡实时进度，失败给 `[code] message` 并把「重试」留给再点一次生成。
 - **软删除 + 撤销**：卡片/详情/右键菜单的删除都是一次点击 → 文件移到 `output/.trash/<uuid>`，底部撤销条 6 秒倒计时（`Ctrl/⌘+Z` 或点「撤销」），30 天内可恢复（`/trash/purge` 清理）。`Delete` 只把图从画布上移开，文件仍在磁盘。
 - **回收站**：`GET /trash` 列出侧车信息（`id` / `file` / `deletedAt`），`POST /restore` 按原坐标回填。
+- **放大**：卡片菜单/详情面板一键「放大 4K / 8K / 2×」，本地 Canvas 重采样后落盘并挂回画布（`POST /save-image`），不占用 GPU 也不调 API。
 - **布局存档**：右键画布 →「导出布局 JSON」（`Ctrl/⌘+S`）写出 `canvas-layout-YYYYMMDD-HHmm.json`（`version:1`，只含节点坐标与视图），「导入布局 JSON…」按文件名回填，缺失的图跳过并报数量。
 - **空态 / 可访问性**：空画布与筛选无结果各有引导文案；状态条 `role="status" aria-live="polite"`；画幅/质量/模型下拉带可见 label；全站 `:focus-visible` 焦点环。
 
@@ -76,7 +99,7 @@ tlcomfyui:
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/config` | 画幅表、质量档、`engines.local` 与 `engines.api`（`available` / `models` / `sizes` / 并发 / `hint`） |
+| GET | `/config` | 画幅表、质量档、`engines.local` 与 `engines.api`（`available` / `models` / `sizes` / `modelCaps` / 并发 / `hint`） |
 | GET | `/gallery` | 产物清单（跳过 `.trash`） |
 | GET | `/file/<name>` | 原图，`?download=1` 走附件下载 |
 | GET | `/trash` | 回收站条目 |
@@ -86,6 +109,7 @@ tlcomfyui:
 | POST | `/delete` | `{file}` 或 `{files}`，`soft:true` 进回收站 |
 | POST | `/restore` | `{ids}` 从回收站还原 |
 | POST | `/trash/purge` | `{olderThanDays}`（默认 30） |
+| POST | `/save-image` | `{data: dataURL, source?, label?, scale?}`，放大产物落盘（PNG，上限 96MB） |
 | POST | `/mask` | 蒙版重绘的 dataURL（PNG） |
 | POST | `/optimize` | 用宿主 LLM 优化提示词 |
 | POST | `/comfyui/start` · `/comfyui/stop` | 手动拉起 / 关闭本机 ComfyUI |

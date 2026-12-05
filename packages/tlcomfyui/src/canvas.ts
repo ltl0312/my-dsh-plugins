@@ -18,6 +18,7 @@ import path from 'node:path'
 import { QUALITY_KEYS, QUALITY_PRESETS, RATIO_LABELS, resolveQuality } from './graph.js'
 import {
   API_MAX_AREA,
+  API_MODEL_CAPS,
   API_SIZE_TABLE,
   ApiEngineError,
   QUALITY_SHORT_EDGE,
@@ -491,7 +492,7 @@ export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps)
       typeof body.aspectRatio === 'string' && body.aspectRatio.trim() ? body.aspectRatio.trim() : config.defaultAspectRatio
     const quality =
       typeof body.quality === 'string' && body.quality.trim() ? body.quality.trim().toLowerCase() : config.defaultQuality
-    const target = sizeForRatio(ratio, quality)
+    const target = sizeForRatio(ratio, quality, requested)
 
     const job: Job = {
       id: randomUUID(),
@@ -801,6 +802,70 @@ export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps)
   }
 
   /**
+   * 保存浏览器侧渲染出来的图（放大 / 拼图结果）。
+   *
+   * 面板用 canvas 做高质量重采样或分块拼接，产物是一张 PNG dataURL，
+   * 这里只负责校验（PNG 魔数、大小上限）并落到输出目录，顺带写 meta。
+   * 与 /mask 的区别：遮罩是临时中间件，这张是要进画廊的正片。
+   */
+  const startSaveImage = async (raw: unknown): Promise<{ status: number; body: unknown }> => {
+    const payload = (raw ?? {}) as { data?: unknown; source?: unknown; scale?: unknown; label?: unknown; width?: unknown; height?: unknown }
+    const dataUrl = typeof payload.data === 'string' ? payload.data : ''
+    if (!dataUrl) return { status: 400, body: { error: '图像数据是空的' } }
+
+    const base64 = dataUrl.includes(',') ? dataUrl.slice(dataUrl.indexOf(',') + 1) : dataUrl
+    let bytes: Buffer
+    try {
+      bytes = Buffer.from(base64, 'base64')
+    } catch {
+      return { status: 400, body: { error: '图像不是合法的 base64' } }
+    }
+    if (bytes.length < 8) return { status: 400, body: { error: '图像太小，疑似空图' } }
+    if (bytes.length > 96 * 1024 * 1024) return { status: 413, body: { error: '图像超过 96MB，8K 请分块保存' } }
+    const isPng =
+      bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
+      bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a
+    if (!isPng) return { status: 400, body: { error: '只接受 PNG' } }
+
+    const config = deps.config()
+    const width = bytes.readUInt32BE(16)
+    const height = bytes.readUInt32BE(20)
+    const scale = Number(payload.scale) > 0 ? Number(payload.scale) : null
+    const file = `${config.filenamePrefix}_up_${stamp()}_${Math.random().toString(36).slice(2, 6)}.png`
+    const target = path.join(config.outputDir, file)
+    try {
+      await writeFile(target, bytes)
+      await writeFile(
+        `${target}.meta.json`,
+        JSON.stringify(
+          {
+            engine: 'upscale',
+            model: null,
+            source: typeof payload.source === 'string' ? payload.source : null,
+            label: typeof payload.label === 'string' ? payload.label : null,
+            scale,
+            width,
+            height,
+            bytes: bytes.length,
+            createdAt: new Date().toISOString(),
+          },
+          null,
+          2,
+        ),
+        'utf8',
+      )
+    } catch (error) {
+      return { status: 500, body: { error: `写盘失败：${(error as Error).message}` } }
+    }
+
+    deps.log(`[tlcomfyui] 保存放大产物 ${file}（${width}×${height}，${Math.round(bytes.length / 1024)} KB）`)
+    return {
+      status: 200,
+      body: { ok: true, file, url: `${CANVAS_ROUTE}/file/${encodeURIComponent(file)}`, width, height, bytes: bytes.length },
+    }
+  }
+
+  /**
    * 提示词优化：把一句话扩写成「正向 + 反向」两条提示词并回给面板。
    *
    * 失败语义分三种，客户端据此给不同文案：
@@ -946,6 +1011,7 @@ export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps)
             sizes: API_SIZE_TABLE,
             shortEdges: QUALITY_SHORT_EDGE,
             maxArea: API_MAX_AREA,
+            modelCaps: API_MODEL_CAPS,
             running: runningBy('api'),
             maxConcurrent: MAX_CONCURRENT_API_JOBS,
             timeoutMs: config.apiTimeoutMs,
@@ -1146,6 +1212,25 @@ export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps)
     },
   })
 
+  /** 放大/拼图产物的落盘（POST）：面板把 canvas 渲染出来的 PNG 交回来 */
+  const disposeSaveImage = webServer.register({
+    kind: 'exact',
+    path: `${CANVAS_ROUTE}/save-image`,
+    handler: async (request, response) => {
+      if (request.method !== 'POST') {
+        writeJson(response, 405, { error: 'method not allowed', allow: 'POST' })
+        return
+      }
+      try {
+        const outcome = await startSaveImage(await readJsonBody(request, 100 * 1024 * 1024))
+        writeJson(response, outcome.status, outcome.body)
+      } catch (error) {
+        const tooLarge = error instanceof Error && error.message === 'body too large'
+        writeJson(response, tooLarge ? 413 : 400, { error: tooLarge ? 'body too large' : 'bad json' })
+      }
+    },
+  })
+
   /** 提示词优化同样走处理器路由（POST） */
   const disposeOptimize = webServer.register({
     kind: 'exact',
@@ -1193,7 +1278,7 @@ export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps)
   })
 
   deps.log(
-    `[tlcomfyui] 画布端点已挂载：${CANVAS_ROUTE}（GET config / gallery / trash / file(+-download) / job / comfyui；POST ${CANVAS_ROUTE}/paint、/mask、/delete、/restore、/trash/purge、/optimize、/comfyui/start、/comfyui/stop）`,
+    `[tlcomfyui] 画布端点已挂载：${CANVAS_ROUTE}（GET config / gallery / trash / file(+-download) / job / comfyui；POST ${CANVAS_ROUTE}/paint、/mask、/save-image、/delete、/restore、/trash/purge、/optimize、/comfyui/start、/comfyui/stop）`,
   )
 
   return () => {
@@ -1205,6 +1290,7 @@ export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps)
     disposeComfyStop()
     disposeComfyStart()
     disposeOptimize()
+    disposeSaveImage()
     disposeMask()
     disposeDelete()
     disposePaint()

@@ -57,8 +57,27 @@ export class ApiEngineError extends Error {
  */
 export const QUALITY_SHORT_EDGE: Record<string, number> = { '1k': 1024, '2k': 1440, '4k': 2160 }
 
-/** 网关单图上限面积（实测 1:1 → 1254×1254） */
+/** gpt-image 系列的单图上限面积（实测 1:1 → 1254×1254） */
 export const API_MAX_AREA = 1254 * 1254
+
+/**
+ * 不同模型的上游上限并不一样，实测（2026-12）：
+ * - gpt-image-* ：面积恒定约 1.57MP（1254×1254 / 1671×941）
+ * - grok-imagine-image：请求 4096² → 2048²，请求 7680×4320 → 2816×1584，约 4.46MP
+ * 所以「能上多大」取决于模型，而不是网关整体。
+ */
+export const API_MAX_AREA_GROK = 2816 * 1584
+
+/** 按模型前缀取单图面积上限（默认走 gpt-image 的 1.57MP） */
+export function maxAreaForModel(model?: string): number {
+  return /^grok-/i.test(String(model || '')) ? API_MAX_AREA_GROK : API_MAX_AREA
+}
+
+/** 面板展示：模型前缀 → 上限面积，前端据此算提示 */
+export const API_MODEL_CAPS = [
+  { prefix: 'grok-', area: API_MAX_AREA_GROK, note: '约 4.5MP（2816×1584 / 2048²）' },
+  { prefix: '', area: API_MAX_AREA, note: '约 1.57MP（1254×1254 / 1671×941）' },
+]
 
 const MAX_EDGE = 4096
 const MIN_EDGE = 256
@@ -72,6 +91,7 @@ function snapEdge(value: number): number {
 export function sizeForRatio(
   ratio: string,
   quality = '2k',
+  model?: string,
 ): { width: number; height: number; size: string; note?: string } {
   const match = /^\s*(\d+(?:\.\d+)?)\s*[:x×/]\s*(\d+(?:\.\d+)?)\s*$/.exec(String(ratio || ''))
   let value = 1
@@ -98,17 +118,20 @@ export function sizeForRatio(
   if ((value >= 1 ? Math.round(short * value) : Math.round(short / value)) > MAX_EDGE) {
     notes.push(`长边上限 ${MAX_EDGE}px`)
   }
-  // 面积夹到网关上限：超标就等比缩，缩完再取整（不加 32 对齐 —— 网关自己就是按面积等比归一）
-  if (width * height > API_MAX_AREA) {
-    const k = Math.sqrt(API_MAX_AREA / (width * height))
+  // 面积夹到该模型的上限：超标就等比缩，缩完再取整（不加 32 对齐 —— 上游自己就是按面积等比归一）
+  const maxArea = maxAreaForModel(model)
+  if (width * height > maxArea) {
+    const k = Math.sqrt(maxArea / (width * height))
     width = Math.max(MIN_EDGE, Math.round(width * k))
     height = Math.max(MIN_EDGE, Math.round(height * k))
     // 取整可能让面积溢出几十像素，逐像素回收到上限之下（宁可小一点也不要越界）
-    while (width * height > API_MAX_AREA) {
+    while (width * height > maxArea) {
       if (width >= height) width -= 1
       else height -= 1
     }
-    notes.push(`网关单图上限约 1.57MP，实际请求 ${width}×${height}；要真 4K 请切本地引擎`)
+    notes.push(
+      `该模型单图上限约 ${(maxArea / 1e6).toFixed(2)}MP，实际请求 ${width}×${height}；再大的尺寸请用画布「放大」或本地引擎`,
+    )
   }
   const note = notes.length > 0 ? notes.join('；') : undefined
   return { width, height, size: `${width}x${height}`, ...(note ? { note } : {}) }

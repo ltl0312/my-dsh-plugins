@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest'
 
-import { API_MAX_AREA, API_SIZE_TABLE, QUALITY_SHORT_EDGE, parseModels, sizeForRatio } from '../src/api-engine.js'
+import {
+  API_MAX_AREA,
+  API_MAX_AREA_GROK,
+  API_SIZE_TABLE,
+  QUALITY_SHORT_EDGE,
+  maxAreaForModel,
+  parseModels,
+  sizeForRatio,
+} from '../src/api-engine.js'
 
 describe('sizeForRatio（画质档 × 画幅 → 网关尺寸）', () => {
   it('1K 档短边 1024，但纵向画幅同样受面积上限约束', () => {
@@ -33,6 +41,22 @@ describe('sizeForRatio（画质档 × 画幅 → 网关尺寸）', () => {
     expect(wide.width * wide.height).toBeLessThanOrEqual(API_MAX_AREA)
     expect(wide.note).toContain('4096')
     expect(wide.note).toContain('1.57MP')
+  })
+
+  it('模型级上限：grok-imagine-image 能要到 2816×1584，gpt-image 系仍是 1254²', () => {
+    // grok 系列实测 4.46MP（3840×2160 → 2816×1584），远超 gpt-image 的 1.57MP
+    const grokWide = sizeForRatio('16:9', '4k', 'grok-imagine-image')
+    expect(grokWide.size).toBe('2816x1584')
+    expect(grokWide.width * grokWide.height).toBeLessThanOrEqual(API_MAX_AREA_GROK)
+    const grokSquare = sizeForRatio('1:1', '4k', 'grok-imagine-image')
+    expect(grokSquare.width * grokSquare.height).toBeLessThanOrEqual(API_MAX_AREA_GROK)
+    expect(grokSquare.width).toBeGreaterThan(1254)
+    // 同一个画幅换回 gpt-image 就被压回 1.57MP
+    const gptWide = sizeForRatio('16:9', '4k', 'gpt-image-2.6-sunburst')
+    expect(gptWide.size).toBe('1671x941')
+    expect(maxAreaForModel('grok-imagine-image')).toBe(API_MAX_AREA_GROK)
+    expect(maxAreaForModel('gpt-image-2')).toBe(API_MAX_AREA)
+    expect(maxAreaForModel()).toBe(API_MAX_AREA)
   })
 
   it('未知画质档回落到 2K，未知画幅回落到 1:1', () => {
