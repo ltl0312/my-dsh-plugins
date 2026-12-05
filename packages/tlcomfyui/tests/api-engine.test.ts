@@ -1,9 +1,13 @@
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
+
 import { describe, expect, it } from 'vitest'
 
 import {
   API_SIZE_TABLE,
   MAX_API_EDGE,
   QUALITY_LONG_EDGE,
+  generateViaApi,
   parseModels,
   sizeForRatio,
 } from '../src/api-engine.js'
@@ -63,5 +67,33 @@ describe('API_SIZE_TABLE / parseModels', () => {
   it('模型串按逗号/空白切分并去重去空', () => {
     expect(parseModels('a, b ,, c')).toEqual(['a', 'b', 'c'])
     expect(parseModels('')).toEqual([])
+  })
+})
+
+describe('generateViaApi 的错误归类', () => {
+  it('响应体下到一半被 abort，要报 timeout 而不是裸 AbortError', async () => {
+    // 8K 一张 51 MB，b64 后 68 MB，回传经常超过超时时间。
+    const server = createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.write('{"created":1,"data":[')
+      // 故意不 end()：模拟大图回传中途卡住被 abort
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+    const port = (server.address() as AddressInfo).port
+    try {
+      await expect(
+        generateViaApi({
+          baseUrl: `http://127.0.0.1:${port}`,
+          apiKey: 'k',
+          model: 'gpt-image-2.5-sunburst',
+          prompt: 'p',
+          size: '7680x7680',
+          timeoutMs: 200,
+        }),
+      ).rejects.toMatchObject({ code: 'timeout' })
+    } finally {
+      server.closeAllConnections?.()
+      server.close()
+    }
   })
 })

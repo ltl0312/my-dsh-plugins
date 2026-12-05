@@ -292,7 +292,7 @@ export function resolveConfig(raw: PluginConfig | undefined): ResolvedConfig {
     apiKey: typeof input.apiKey === 'string' ? input.apiKey.trim() : '',
     apiModels: text(input.apiModels, 'gpt-image-2.6-flare,gpt-image-2.5-flare,gpt-image-2.5,gpt-image-2.6-sunburst,gpt-image-2.5-sunburst,gpt-image-2'),
     defaultApiModel: text(input.defaultApiModel, 'gpt-image-2.5-flare'),
-    apiTimeoutMs: Math.round(clamp(input.apiTimeoutMs ?? 180_000, 10_000, 900_000, 180_000)),
+    apiTimeoutMs: Math.round(clamp(input.apiTimeoutMs ?? 600_000, 10_000, 900_000, 600_000)),
   }
 }
 

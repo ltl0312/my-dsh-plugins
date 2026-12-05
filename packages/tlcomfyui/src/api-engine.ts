@@ -262,7 +262,23 @@ export async function generateViaApi(request: ApiImageRequest): Promise<ApiImage
       throw new ApiEngineError('network', `连不上 ${base}`, (error as Error)?.message ?? String(error))
     }
 
-    const text = await response.text()
+    let text: string
+    try {
+      text = await response.text()
+    } catch (error) {
+      const name = (error as Error)?.name
+      // 8K 一张 51 MB，b64 后 68 MB，回传时间经常超过 2 分钟。
+      // 只在 headers 阶段 abort 会被上面的 catch 接住；这里是 body 阶段，必须单独归类，
+      // 否则裸 AbortError 会漏到 describe() 变成误导性的 code 'http'。
+      if (name === 'AbortError' || name === 'TimeoutError') {
+        throw new ApiEngineError(
+          'timeout',
+          `生图请求超时（${Math.round((request.timeoutMs ?? 180_000) / 1000)} 秒）：图已开始回传但没下完`,
+          (error as Error)?.message,
+        )
+      }
+      throw new ApiEngineError('network', '读取响应体失败', (error as Error)?.message ?? String(error))
+    }
     if (!response.ok) throw classify(response.status, text)
 
     let payload: unknown

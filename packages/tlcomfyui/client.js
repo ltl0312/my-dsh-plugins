@@ -1872,7 +1872,7 @@ window.__ModuleLoader__.load({
                   : (job.engine === 'api' ? 'API 生成中' : '生成中') +
                     (total > 0 ? ' · ' + Math.min(done + 1, total) + '/' + total + ' 步' : '') +
                     ' · ' + formatDuration(job.elapsedMs) +
-                    (total > 0 ? '' : job.engine === 'api' ? '（约 20-40 秒）' : '（本机 4K 约 3-5 分钟）'),
+                    (total > 0 ? '' : job.engine === 'api' ? '（1K 约 20 秒，4K/8K 1~3 分钟）' : '（本机 4K 约 3-5 分钟）'),
               })
               continue
             }
@@ -1976,7 +1976,7 @@ window.__ModuleLoader__.load({
         setStatus({
           kind: 'busy',
           text: useApi
-            ? '已提交给 API' + (payload.model ? '（' + payload.model + '）' : '') + '，约 20-40 秒…'
+            ? '已提交给 API' + (payload.model ? '（' + payload.model + '）' : '') + '，1K 约 20-40 秒，大图 1~3 分钟…'
             : payload.seed
               ? '用同一个 seed 再出一张…'
               : '已提交，等待 ComfyUI 接管…',
@@ -1989,7 +1989,7 @@ window.__ModuleLoader__.load({
           })
           setStatus({
             kind: 'busy',
-            text: useApi ? 'API 生成中 · 约 20-40 秒' : '生成中 · 0s（本机 4K 约 3-5 分钟）',
+            text: useApi ? 'API 生成中 · 1K 约 20-40 秒，大图 1~3 分钟' : '生成中 · 0s（本机 4K 约 3-5 分钟）',
           })
           await poll(started.id)
         } catch (error) {
