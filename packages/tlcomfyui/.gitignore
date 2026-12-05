@@ -1,0 +1,4 @@
+# 本地调试脚本与一次性验证产物，不随仓库分发
+.probe-*.mjs
+.progress-e2e.mjs
+*.local.json

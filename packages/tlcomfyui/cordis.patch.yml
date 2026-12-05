@@ -1,0 +1,12 @@
+# dsh-plugin-tlcomfyui 的 bundle patch。
+#
+# 只在 dsh 的组合里插入一行 row，不覆盖任何已有条目。
+# 行 id 与包名保持一致，便于 plugin_manager 与 cordis 定位到同一个插件。
+#
+# 默认配置见 src/index.ts 的 Config；想改 ComfyUI 地址 / 出图目录 / 采样参数时，
+# 用 plugins.bundle.config['dsh-plugin-tlcomfyui'] 覆盖（键是包名），
+# 不要改这个文件。
+
+- insert:
+    - id: dsh-plugin-tlcomfyui
+      name: dsh-plugin-tlcomfyui

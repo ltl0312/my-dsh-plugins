@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Image canvas",
+    "description": "Infinite canvas of every image ComfyUI has produced locally, with a prompt box that starts a new generation."
+  }
+}
