@@ -337,3 +337,109 @@ export async function generateViaApi(request: ApiImageRequest): Promise<ApiImage
     request.signal?.removeEventListener('abort', abortByCaller)
   }
 }
+
+export interface ApiEditRequest {
+  baseUrl: string
+  apiKey: string
+  model: string
+  prompt: string
+  /** 源图字节（浏览器裁好的瓦片，PNG / JPEG 都行） */
+  image: Buffer
+  mimeType: string
+  /** 期望输出尺寸 "WxH"；网关按需夹到模型上限 */
+  size: string
+  timeoutMs?: number
+  signal?: AbortSignal
+}
+
+/**
+ * 「重绘放大」用的一次调用：POST /images/edits（multipart）。
+ *
+ * 与 /images/generations 的区别：这里带一张图进去，模型在它的基础上重绘并补细节，
+ * 所以放大后是真的多了信息，而不像画布插值那样只是把像素拉大。
+ * 代价是按瓦片调用（一张 4K 要 4 次、8K 要 9 次），且相邻瓦片的风格会有轻微差异。
+ */
+export async function editViaApi(request: ApiEditRequest): Promise<ApiImageResult> {
+  const base = String(request.baseUrl || '').trim().replace(/\/+$/, '')
+  if (base.length === 0) throw new ApiEngineError('config', 'baseUrl 为空')
+  if (!request.apiKey) throw new ApiEngineError('config', 'API Key 为空')
+  if (!request.model) throw new ApiEngineError('config', '没有指定生图模型')
+  if (!request.prompt || !request.prompt.trim()) throw new ApiEngineError('config', 'prompt 为空')
+  if (!request.image || request.image.length === 0) throw new ApiEngineError('config', '源图为空')
+
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), request.timeoutMs ?? 240_000)
+  const abortByCaller = () => controller.abort()
+  request.signal?.addEventListener('abort', abortByCaller, { once: true })
+  const startedAt = Date.now()
+
+  try {
+    const form = new FormData()
+    form.append('model', request.model)
+    form.append('prompt', request.prompt)
+    form.append('n', '1')
+    form.append('size', request.size)
+    form.append('image', new Blob([new Uint8Array(request.image)], { type: request.mimeType }), 'tile.png')
+
+    let response: Response
+    try {
+      response = await fetch(`${base}/images/edits`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${request.apiKey}`, accept: 'application/json' },
+        body: form,
+        signal: controller.signal,
+      })
+    } catch (error) {
+      const aborted = (error as Error)?.name === 'AbortError'
+      if (aborted) throw new ApiEngineError('timeout', '重绘请求超时或被取消', (error as Error)?.message)
+      throw new ApiEngineError('network', `连不上 ${base}`, (error as Error)?.message ?? String(error))
+    }
+
+    const text = await response.text()
+    if (!response.ok) throw classify(response.status, text)
+
+    let payload: unknown
+    try {
+      payload = JSON.parse(text)
+    } catch {
+      throw new ApiEngineError('upstream', '网关返回的不是 JSON', text.slice(0, 500))
+    }
+
+    const record = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>
+    const data = Array.isArray(record.data) ? record.data : []
+    const first = (data[0] && typeof data[0] === 'object' ? data[0] : {}) as Record<string, unknown>
+    const revisedPrompt = typeof first.revised_prompt === 'string' ? first.revised_prompt : undefined
+
+    let buffer: Buffer | null = null
+    if (typeof first.b64_json === 'string' && first.b64_json.length > 0) {
+      buffer = Buffer.from(first.b64_json, 'base64')
+    } else if (typeof first.url === 'string' && first.url.length > 0) {
+      const image = await fetch(first.url, { signal: controller.signal })
+      if (!image.ok) {
+        throw new ApiEngineError('upstream', `图片下载失败（HTTP ${image.status}）`, first.url.slice(0, 200), image.status)
+      }
+      buffer = Buffer.from(await image.arrayBuffer())
+    }
+    if (!buffer || buffer.length === 0) throw new ApiEngineError('empty', '重绘没有返回图片数据', text.slice(0, 500))
+
+    const format = typeof first.output_format === 'string' ? first.output_format : undefined
+    const measured = pngSize(buffer)
+    const [width, height] = measured
+      ? [measured.width, measured.height]
+      : request.size.split('x').map((part) => Number(part) || 0)
+
+    return {
+      buffer,
+      mimeType: mimeForFormat(format),
+      width,
+      height,
+      size: request.size,
+      model: request.model,
+      ...(revisedPrompt ? { revisedPrompt } : {}),
+      elapsedMs: Date.now() - startedAt,
+    }
+  } finally {
+    clearTimeout(timer)
+    request.signal?.removeEventListener('abort', abortByCaller)
+  }
+}

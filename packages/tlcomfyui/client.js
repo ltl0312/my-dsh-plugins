@@ -394,6 +394,33 @@ window.__ModuleLoader__.load({
     /** Chromium 单画布最长边安全上限（再大直接 toDataURL 会失败） */
     const MAX_UPSCALE_EDGE = 8192
 
+    /** 反锐化强度：重采样必然抹掉高频，插值放大后按这个量把边缘拉回来一些 */
+    const UPSCALE_SHARPEN = 0.55
+
+    /** 锐化的像素预算：3840² ≈ 14.7MP 还能扛，8K 就不做（ImageData 撑不住） */
+    const SHARPEN_PIXEL_BUDGET = 16800000
+
+    /** 重绘放大的瓦片边长数：4K 用 2×2、8K 用 3×3（每片一次 /images/edits） */
+    const REDRAW_TILES = { '4k': 2, '8k': 3, '2x': 2 }
+
+    /** /images/edits 认识的尺寸档，按瓦片长宽比就近挑一个 */
+    const API_EDIT_SIZES = ['1024x1024', '1254x1254', '1536x1024', '1024x1536']
+
+    function nearestApiSize(width, height) {
+      const ratio = width / Math.max(1, height)
+      let best = API_EDIT_SIZES[0]
+      let bestDelta = Infinity
+      for (const size of API_EDIT_SIZES) {
+        const parts = size.split('x')
+        const delta = Math.abs(Number(parts[0]) / Number(parts[1]) - ratio)
+        if (delta < bestDelta) {
+          bestDelta = delta
+          best = size
+        }
+      }
+      return best
+    }
+
     function loadImageForUpscale(url) {
       return new Promise((resolve, reject) => {
         const image = new Image()
@@ -407,7 +434,7 @@ window.__ModuleLoader__.load({
      * 渐进式重采样：一步拉满会糊，先逐级 2× 放大到接近目标，再一次性落到精确尺寸，
      * 边缘与高频细节比单次 drawImage 明显干净。返回 PNG dataURL。
      */
-    function resampleImage(image, width, height) {
+    function resampleImage(image, width, height, sharpen = UPSCALE_SHARPEN) {
       const sourceW = image.naturalWidth || image.width
       const sourceH = image.naturalHeight || image.height
       let canvas = document.createElement('canvas')
@@ -436,7 +463,88 @@ window.__ModuleLoader__.load({
       ctx.imageSmoothingEnabled = true
       ctx.imageSmoothingQuality = 'high'
       ctx.drawImage(canvas, 0, 0, width, height)
+      sharpenCanvas(out, sharpen)
       return out.toDataURL('image/png')
+    }
+
+    /**
+     * 反锐化掩蔽（unsharp mask）：out = 原图 + amount × (原图 − 高斯模糊)。
+     * 重采样丢的是高频，这一步把那部分还回去 —— 不产生新信息，但 100% 看不再是「一团雾」。
+     * 可分两遍：水平写入缓冲，竖直边算边写回原数组（原值先读到局部变量）。
+     */
+    function sharpenCanvas(canvas, amount) {
+      if (!(amount > 0)) return canvas
+      const width = canvas.width
+      const height = canvas.height
+      if (width * height > SHARPEN_PIXEL_BUDGET) return canvas
+      const ctx = canvas.getContext('2d')
+      const frame = ctx.getImageData(0, 0, width, height)
+      const data = frame.data
+      const horizontal = new Uint8ClampedArray(data.length)
+      for (let y = 0; y < height; y += 1) {
+        const row = y * width * 4
+        for (let x = 0; x < width; x += 1) {
+          const index = row + x * 4
+          const left = row + (x > 0 ? x - 1 : 0) * 4
+          const right = row + (x < width - 1 ? x + 1 : width - 1) * 4
+          for (let channel = 0; channel < 3; channel += 1) {
+            horizontal[index + channel] = (data[left + channel] + data[index + channel] * 2 + data[right + channel]) / 4
+          }
+          horizontal[index + 3] = data[index + 3]
+        }
+      }
+      for (let y = 0; y < height; y += 1) {
+        const up = (y > 0 ? y - 1 : 0) * width * 4
+        const mid = y * width * 4
+        const down = (y < height - 1 ? y + 1 : height - 1) * width * 4
+        for (let x = 0; x < width; x += 1) {
+          const index = mid + x * 4
+          for (let channel = 0; channel < 3; channel += 1) {
+            const original = data[index + channel]
+            const blurred = (horizontal[up + x * 4 + channel] + horizontal[index + channel] * 2 + horizontal[down + x * 4 + channel]) / 4
+            const value = original + amount * (original - blurred)
+            data[index + channel] = value < 0 ? 0 : value > 255 ? 255 : value
+          }
+        }
+      }
+      ctx.putImageData(frame, 0, 0)
+      return canvas
+    }
+
+    /** 从原图裁一块出来（原分辨率，不做缩放） */
+    function cropToDataUrl(image, sx, sy, sw, sh) {
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.max(1, Math.round(sw))
+      canvas.height = Math.max(1, Math.round(sh))
+      const ctx = canvas.getContext('2d')
+      ctx.imageSmoothingEnabled = true
+      ctx.imageSmoothingQuality = 'high'
+      ctx.drawImage(image, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height)
+      return canvas.toDataURL('image/png')
+    }
+
+    /** 给瓦片的相接边打一圈羽化，减少模型各片之间的硬接缝 */
+    function featherTile(canvas, ramp, sides) {
+      const ctx = canvas.getContext('2d')
+      const width = canvas.width
+      const height = canvas.height
+      const depth = Math.max(1, Math.min(Math.round(ramp), Math.floor(Math.min(width, height) / 3)))
+      ctx.globalCompositeOperation = 'destination-out'
+      const bands = [
+        ['left', 'rgba(0,0,0,1)', 'rgba(0,0,0,0)', 0, 0, depth, 0],
+        ['right', 'rgba(0,0,0,1)', 'rgba(0,0,0,0)', width, 0, width - depth, 0],
+        ['top', 'rgba(0,0,0,1)', 'rgba(0,0,0,0)', 0, 0, 0, depth],
+        ['bottom', 'rgba(0,0,0,1)', 'rgba(0,0,0,0)', 0, height, 0, height - depth],
+      ]
+      for (const [side, from, to, x1, y1, x2, y2] of bands) {
+        if (!sides[side]) continue
+        const gradient = ctx.createLinearGradient(x1, y1, x2, y2)
+        gradient.addColorStop(0, from)
+        gradient.addColorStop(1, to)
+        ctx.fillStyle = gradient
+        ctx.fillRect(0, 0, width, height)
+      }
+      ctx.globalCompositeOperation = 'source-over'
     }
 
     // ── 画布页 ───────────────────────────────────────────────────────────
@@ -1250,6 +1358,135 @@ window.__ModuleLoader__.load({
           }
         },
         [fileHref, focusNode, refreshGallery],
+      )
+
+      /**
+       * 重绘放大：把原图切成瓦片，逐片送 /images/edits 让模型补细节，再在前端拼回去。
+       *
+       * 与 upscaleNode 的本质区别：插值放大不产生信息（所以看着还是糊），这条路每次调用
+       * 都是模型在原图基础上重新画一遍，细节是真的多了。代价是慢（每片 20~40 秒）且贵
+       * （4K 4 次、8K 9 次调用），相邻瓦片还可能有轻微风格差 —— 羽化能压住接缝，压不住全部。
+       */
+      const redrawUpscale = useCallback(
+        async (node, preset) => {
+          if (!node || upscalingRef.current) return
+          const target = UPSCALE_PRESETS[preset] || UPSCALE_PRESETS['4k']
+          const tiles = REDRAW_TILES[target.key] || 2
+          upscalingRef.current = true
+          setUpscaling({ file: node.file, label: '重绘 ' + target.label })
+          try {
+            const image = await loadImageForUpscale(fileHref(node.file))
+            const sourceW = image.naturalWidth || image.width
+            const sourceH = image.naturalHeight || image.height
+            if (!sourceW || !sourceH) throw new Error('读不到原图尺寸')
+            const longEdge = Math.max(sourceW, sourceH)
+            const wanted = target.edge ? target.edge : Math.round(longEdge * target.factor)
+            if (wanted <= longEdge * 1.02) {
+              throw new Error('原图已经是 ' + sourceW + '×' + sourceH + '，不小于 ' + target.label)
+            }
+            if (wanted > MAX_UPSCALE_EDGE) throw new Error('超过画布渲染上限 ' + MAX_UPSCALE_EDGE + 'px')
+            const scale = wanted / longEdge
+            const outW = Math.round(sourceW * scale)
+            const outH = Math.round(sourceH * scale)
+
+            const out = document.createElement('canvas')
+            out.width = outW
+            out.height = outH
+            const ctx = out.getContext('2d')
+            ctx.imageSmoothingEnabled = true
+            ctx.imageSmoothingQuality = 'high'
+            // 先铺一层插值底：万一某片失败，成品至少还是完整的
+            ctx.drawImage(image, 0, 0, outW, outH)
+
+            const basePrompt = String(node.prompt || '').trim()
+            const prompt =
+              (basePrompt || 'keep the composition unchanged') +
+              '，在保持原构图、人物特征、配色与光影完全不变的前提下补充细节与材质，高清，不要新增或删除任何元素'
+
+            let done = 0
+            for (let row = 0; row < tiles; row += 1) {
+              for (let col = 0; col < tiles; col += 1) {
+                setStatus({
+                  kind: 'busy',
+                  text: '重绘放大 ' + (done + 1) + '/' + (tiles * tiles) + '（' + target.label + '，每片约 20~40 秒）',
+                })
+                const sx = Math.round((col * sourceW) / tiles)
+                const sy = Math.round((row * sourceH) / tiles)
+                const ex = Math.round(((col + 1) * sourceW) / tiles)
+                const ey = Math.round(((row + 1) * sourceH) / tiles)
+                const tileW = ex - sx
+                const tileH = ey - sy
+                const answer = await api('/api-edit', {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify({
+                    image: cropToDataUrl(image, sx, sy, tileW, tileH),
+                    prompt,
+                    size: nearestApiSize(tileW, tileH),
+                    model: apiModel || undefined,
+                  }),
+                })
+                const pieceImage = await loadImageForUpscale(answer.data)
+                const dx = Math.round(sx * scale)
+                const dy = Math.round(sy * scale)
+                const dw = Math.round(tileW * scale)
+                const dh = Math.round(tileH * scale)
+                const piece = document.createElement('canvas')
+                piece.width = dw
+                piece.height = dh
+                const pieceCtx = piece.getContext('2d')
+                pieceCtx.imageSmoothingEnabled = true
+                pieceCtx.imageSmoothingQuality = 'high'
+                pieceCtx.drawImage(pieceImage, 0, 0, dw, dh)
+                featherTile(piece, Math.max(12, Math.round(Math.min(dw, dh) * 0.08)), {
+                  left: col > 0,
+                  right: col < tiles - 1,
+                  top: row > 0,
+                  bottom: row < tiles - 1,
+                })
+                ctx.drawImage(piece, dx, dy)
+                done += 1
+              }
+            }
+
+            sharpenCanvas(out, UPSCALE_SHARPEN * 0.5)
+            setStatus({ kind: 'busy', text: '拼接完成，正在保存 ' + outW + '×' + outH + '…' })
+            const saved = await api('/save-image', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                data: out.toDataURL('image/png'),
+                source: node.file,
+                label: 'AI 重绘 ' + target.label,
+                scale: Number(scale.toFixed(3)),
+              }),
+            })
+            await refreshGallery({ fit: false })
+            const placed = (nodesRef.current || []).find((item) => item.file === saved.file)
+            if (placed) {
+              const rest = { ...placed, x: node.x + (node.w || 360) + 48, y: node.y }
+              setNodes((prev) => {
+                const next = prev.map((item) => (item.file === saved.file ? rest : item))
+                writeStore(next, viewRef.current)
+                return next
+              })
+              setSelected(placed.id)
+              focusNode(rest)
+            }
+            setStatus({
+              kind: 'ok',
+              text:
+                '已重绘放大到 ' + saved.width + '×' + saved.height +
+                '（' + tiles * tiles + ' 片拼接，' + formatBytes(saved.bytes) + '）',
+            })
+          } catch (error) {
+            setStatus({ kind: 'error', text: '重绘放大失败：' + error.message })
+          } finally {
+            upscalingRef.current = false
+            setUpscaling(null)
+          }
+        },
+        [apiModel, fileHref, focusNode, refreshGallery],
       )
 
       const applyComfy = useCallback((state) => {
@@ -3053,6 +3290,28 @@ window.__ModuleLoader__.load({
                 'button',
                 {
                   className: 'tlc-button',
+                  title: '按瓦片调用 /images/edits 让模型补细节后拼接：真的多信息，但 4 次调用、每次 20~40 秒',
+                  disabled: Boolean(upscaling),
+                  onClick: () => redrawUpscale(detailNode, '4k'),
+                },
+                h(IconSpark, { size: 14 }),
+                h('span', null, upscaling ? '重绘中…' : '重绘 4K'),
+              ),
+              h(
+                'button',
+                {
+                  className: 'tlc-button',
+                  title: '9 片重绘拼成 8K：最慢，也最接近「真 8K」',
+                  disabled: Boolean(upscaling),
+                  onClick: () => redrawUpscale(detailNode, '8k'),
+                },
+                h(IconSpark, { size: 14 }),
+                h('span', null, '重绘 8K'),
+              ),
+              h(
+                'button',
+                {
+                  className: 'tlc-button',
                   onClick: () => {
                     dropNode(detailNode.file, { hide: true })
                     setStatus({ kind: 'idle', text: '已从画布移除（文件仍在磁盘上）' })
@@ -3128,6 +3387,17 @@ window.__ModuleLoader__.load({
                     disabled: Boolean(upscaling),
                   }),
                   menuItem('放大 2×', () => upscaleNode(menuNode, '2x'), { disabled: Boolean(upscaling) }),
+                  menuSep('s1c'),
+                  menuItem(
+                    upscaling ? '重绘中…' : '重绘放大 4K（API 4 次）',
+                    () => redrawUpscale(menuNode, '4k'),
+                    { disabled: Boolean(upscaling) },
+                  ),
+                  menuItem(
+                    upscaling ? '重绘中…' : '重绘放大 8K（API 9 次）',
+                    () => redrawUpscale(menuNode, '8k'),
+                    { disabled: Boolean(upscaling) },
+                  ),
                   menuSep('s1b'),
                   menuItem('下载', () => downloadImage(menuNode.file)),
                   menuItem('另存为…', () => saveImageAs(menuNode.file)),

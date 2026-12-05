@@ -133,8 +133,8 @@ describe('apply 在 cordis 风格 ctx 下不崩', () => {
     expect(() => apply(host.ctx as never, {})).not.toThrow()
 
     expect(host.registeredTools).toEqual(['tlcomfyui_paint'])
-    // 十条路由：prefix 资源路由（GET/HEAD）+ 九条 exact 处理器路由
-    // （POST /paint、/delete、/restore、/trash/purge、/mask、/save-image、/optimize、/comfyui/start、/comfyui/stop）
+    // 十一条路由：prefix 资源路由（GET/HEAD）+ 十条 exact 处理器路由
+    // （POST /paint、/delete、/restore、/trash/purge、/mask、/save-image、/api-edit、/optimize、/comfyui/start、/comfyui/stop）
     expect(host.routes).toEqual([
       { kind: 'prefix', path: '/tlcomfyui-canvas' },
       { kind: 'exact', path: '/tlcomfyui-canvas/paint' },
@@ -143,6 +143,7 @@ describe('apply 在 cordis 风格 ctx 下不崩', () => {
       { kind: 'exact', path: '/tlcomfyui-canvas/trash/purge' },
       { kind: 'exact', path: '/tlcomfyui-canvas/mask' },
       { kind: 'exact', path: '/tlcomfyui-canvas/save-image' },
+      { kind: 'exact', path: '/tlcomfyui-canvas/api-edit' },
       { kind: 'exact', path: '/tlcomfyui-canvas/optimize' },
       { kind: 'exact', path: '/tlcomfyui-canvas/comfyui/start' },
       { kind: 'exact', path: '/tlcomfyui-canvas/comfyui/stop' },
@@ -180,7 +181,7 @@ describe('apply 在 cordis 风格 ctx 下不崩', () => {
     const host = makeHost({})
     const dispose = apply(host.ctx as never, {})
     expect(host.registeredTools).toHaveLength(1)
-    expect(host.routes).toHaveLength(10)
+    expect(host.routes).toHaveLength(11)
 
     dispose()
     expect(host.registeredTools).toHaveLength(0)

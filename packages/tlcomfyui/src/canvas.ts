@@ -22,6 +22,7 @@ import {
   API_SIZE_TABLE,
   ApiEngineError,
   QUALITY_SHORT_EDGE,
+  editViaApi,
   generateViaApi,
   parseModels,
   resolveApiKey,
@@ -41,6 +42,13 @@ const MAX_CONCURRENT_JOBS = 1
 
 /** API 生图在云端跑，不吃本机显存，允许 3 个并行（再多网关也会限流） */
 const MAX_CONCURRENT_API_JOBS = 3
+
+/** 网关回来的图可能是 PNG 也可能是 JPEG（output_format 决定），按魔数判 mime */
+function sniffMime(bytes: Buffer): string {
+  if (bytes.length > 1 && bytes[0] === 0xff && bytes[1] === 0xd8) return 'image/jpeg'
+  if (bytes.length > 8 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[8] === 0x57) return 'image/webp'
+  return 'image/png'
+}
 
 /** 软删除的回收站目录（相对 outputDir；无需额外路由，删除走 rename） */
 const TRASH_DIR = '.trash'
@@ -866,6 +874,77 @@ export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps)
   }
 
   /**
+   * 重绘放大的一片瓦片：面板把裁好的源图瓦片发来，这里转给 /images/edits 重绘。
+   *
+   * 与 /save-image 的分工：这条不落盘、只回图（dataURL），因为拼接发生在前端 canvas，
+   * 中间瓦片不该进画廊；成品最后仍然走一次 /save-image。
+   * 一次只允许一片在飞：瓦片是串行的，并发只会把网关的 429 撞出来。
+   */
+  let editRunning = false
+  const startApiEdit = async (
+    raw: unknown,
+  ): Promise<{ status: number; body: { error?: string; hint?: string; message?: string; data?: string; width?: number; height?: number; model?: string } }> => {
+    if (editRunning) return { status: 409, body: { error: '上一片重绘还没回来，稍等' } }
+    const payload = (raw ?? {}) as { image?: unknown; prompt?: unknown; model?: unknown; size?: unknown }
+    const config = deps.config()
+    const source = typeof payload.image === 'string' ? payload.image : ''
+    const prompt = typeof payload.prompt === 'string' ? payload.prompt.trim() : ''
+    if (!source) return { status: 400, body: { error: '缺少瓦片图像' } }
+    if (!prompt) return { status: 400, body: { error: '缺少提示词（重绘需要知道画的是什么）' } }
+
+    const key = resolveApiKey({ explicit: config.apiKey, envName: config.apiKeyEnv })
+    if (!key.key) {
+      return { status: 503, body: { error: '没有可用的 API Key', hint: `在 ${config.apiKeyEnv} 或插件配置 apiKey 里放一个能访问 ${config.apiBaseUrl} 的密钥` } }
+    }
+    const models = parseModels(config.apiModels)
+    const requested = typeof payload.model === 'string' && payload.model ? payload.model : config.defaultApiModel
+    const model = requested && models.includes(requested) ? requested : models[0]
+    if (!model) return { status: 400, body: { error: '配置里没有可用的生图模型' } }
+
+    const base64 = source.includes(',') ? source.slice(source.indexOf(',') + 1) : source
+    let bytes: Buffer
+    try {
+      bytes = Buffer.from(base64, 'base64')
+    } catch {
+      return { status: 400, body: { error: '瓦片不是合法的 base64' } }
+    }
+    if (bytes.length < 8) return { status: 400, body: { error: '瓦片太小，疑似空图' } }
+    if (bytes.length > 32 * 1024 * 1024) return { status: 413, body: { error: '瓦片超过 32MB，请减少瓦片尺寸' } }
+
+    const size = typeof payload.size === 'string' && /^\d+x\d+$/.test(payload.size) ? payload.size : '1024x1024'
+    editRunning = true
+    try {
+      const edited = await editViaApi({
+        baseUrl: config.apiBaseUrl,
+        apiKey: key.key,
+        model,
+        prompt,
+        image: bytes,
+        mimeType: sniffMime(bytes),
+        size,
+        timeoutMs: config.apiTimeoutMs,
+      })
+      deps.log(`[tlcomfyui] 重绘瓦片 ${edited.width}×${edited.height} · ${edited.model} · ${edited.elapsedMs}ms`)
+      return {
+        status: 200,
+        body: {
+          data: `data:${edited.mimeType};base64,${edited.buffer.toString('base64')}`,
+          width: edited.width,
+          height: edited.height,
+          model: edited.model,
+        },
+      }
+    } catch (error) {
+      if (error instanceof ApiEngineError) {
+        return { status: 502, body: { error: error.message, hint: error.hint } }
+      }
+      return { status: 500, body: { error: (error as Error).message } }
+    } finally {
+      editRunning = false
+    }
+  }
+
+  /**
    * 提示词优化：把一句话扩写成「正向 + 反向」两条提示词并回给面板。
    *
    * 失败语义分三种，客户端据此给不同文案：
@@ -1231,6 +1310,25 @@ export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps)
     },
   })
 
+  /** 重绘放大的一片瓦片（POST）：转 /images/edits，只回图不落盘 */
+  const disposeApiEdit = webServer.register({
+    kind: 'exact',
+    path: `${CANVAS_ROUTE}/api-edit`,
+    handler: async (request, response) => {
+      if (request.method !== 'POST') {
+        writeJson(response, 405, { error: 'method not allowed', allow: 'POST' })
+        return
+      }
+      try {
+        const outcome = await startApiEdit(await readJsonBody(request, 40 * 1024 * 1024))
+        writeJson(response, outcome.status, outcome.body)
+      } catch (error) {
+        const tooLarge = error instanceof Error && error.message === 'body too large'
+        writeJson(response, tooLarge ? 413 : 400, { error: tooLarge ? 'body too large' : 'bad json' })
+      }
+    },
+  })
+
   /** 提示词优化同样走处理器路由（POST） */
   const disposeOptimize = webServer.register({
     kind: 'exact',
@@ -1291,6 +1389,7 @@ export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps)
     disposeComfyStart()
     disposeOptimize()
     disposeSaveImage()
+    disposeApiEdit()
     disposeMask()
     disposeDelete()
     disposePaint()

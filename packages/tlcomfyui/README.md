@@ -44,15 +44,17 @@ dsh plugin --profile <profile> add dsh-plugin-tlcomfyui
 请求再大也不会更清晰 —— 上游按面积等比归一。所以插件把请求夹到该模型上限，并在引擎行标「该模型上限 W×H · 更大用放大」。
 想要真 4K / 8K，按需要选一条：
 
-1. **画布「放大」（推荐，已内置）**：卡片右键菜单或详情面板 →「放大 4K」/「放大 8K」/「放大 2×」。
-   走浏览器 Canvas 的渐进式 2× 重采样（`imageSmoothingQuality: 'high'`），**不经过 ComfyUI、不调 API、不烧额度**，
-   单张 2–6 秒，产物落盘为 `<prefix>_up_<时间戳>_<随机>.png` 并自动挂回画布右侧。
-   这是插值放大：尺寸真实、边缘干净，但不会凭空长出新的纹理。
-2. **换 `grok-imagine-image`**：模型下拉里选它，直接拿到 `2816×1584`（4.46MP），比 gpt-image 的 1.57MP 大一倍多，
+1. **画布「放大」（已内置，秒级）**：卡片右键菜单或详情面板 →「放大 4K」/「放大 8K」/「放大 2×」。
+   走浏览器 Canvas 的渐进式 2× 重采样（`imageSmoothingQuality: 'high'`），末尾再叠一道反锐化掩蔽
+   （unsharp mask，`out = 原图 + 0.55 × (原图 − 高斯模糊)`，超过 16.8MP 自动跳过），
+   **不经过 ComfyUI、不调 API、不烧额度**，单张 2–6 秒，产物落盘为 `<prefix>_up_<时间戳>_<随机>.png` 并挂回画布右侧。
+   这是插值放大：尺寸真实、边缘被锐化回来，但不产生新纹理 —— 想看「细节真的多出来」，用下一条。
+2. **重绘放大（已内置，慢且花额度）**：右键菜单「重绘放大 4K（API 4 次）」/「重绘放大 8K（API 9 次）」，详情面板也有「重绘 4K / 重绘 8K」。
+   把原图切成 2×2 或 3×3 瓦片，逐片经 `POST /api-edit` 转给 `/v1/images/edits` 让模型在原图上补细节，
+   再在前端 canvas 拼接，相接边按 8% 羽化。实测单片 `1254x1254` 输入 → 31.6s、2.49MB 输出。
+   代价：4 次 / 9 次调用（每次 20–40 秒）、相邻瓦片可能有轻微风格差（羽化压接缝，压不住全部）。
+3. **换 `grok-imagine-image`**：模型下拉里选它，直接拿到 `2816×1584`（4.46MP），比 gpt-image 的 1.57MP 大一倍多，
    再叠一层画布放大就到 4K/8K。侧车里的 `model` 会记下是哪个模型。
-3. **分块重绘（可选，未内置）**：`POST /v1/images/edits` 已验证可用（multipart：`model` / `prompt` / `size` / `image`=PNG Blob，
-   实测输入 `1254x1254` → 输出 `1536x1024`、27s）。把原图切 2×2 或 3×3 瓦片，每片带上下文重绘再拼回去，能得到**新细节**；
-   代价是 N 次调用、接缝需要羽化。插件没有内置这条路线（要在浏览器里切图、服务端无图像库）。
 
 API 网关只用 OpenAI 兼容的图片接口，响应里的 `b64_json` 落盘成 PNG，随后照常写 `.meta.json` 侧车
 （`engine` / `model` / `revisedPrompt` / `size` / `width` / `height` / `elapsedMs`）。
@@ -76,7 +78,8 @@ tlcomfyui:
 - **生成**：提示词（`Ctrl/⌘+Enter` 直接出图）、画幅、质量档、模型、强度；任务卡实时进度，失败给 `[code] message` 并把「重试」留给再点一次生成。
 - **软删除 + 撤销**：卡片/详情/右键菜单的删除都是一次点击 → 文件移到 `output/.trash/<uuid>`，底部撤销条 6 秒倒计时（`Ctrl/⌘+Z` 或点「撤销」），30 天内可恢复（`/trash/purge` 清理）。`Delete` 只把图从画布上移开，文件仍在磁盘。
 - **回收站**：`GET /trash` 列出侧车信息（`id` / `file` / `deletedAt`），`POST /restore` 按原坐标回填。
-- **放大**：卡片菜单/详情面板一键「放大 4K / 8K / 2×」，本地 Canvas 重采样后落盘并挂回画布（`POST /save-image`），不占用 GPU 也不调 API。
+- **放大**：卡片菜单/详情面板一键「放大 4K / 8K / 2×」，本地 Canvas 重采样 + 反锐化后落盘并挂回画布（`POST /save-image`），不占用 GPU 也不调 API。
+- **重绘放大**：同一菜单里的「重绘 4K / 重绘 8K」，瓦片走 `/images/edits` 真补细节后拼接（`POST /api-edit` + `POST /save-image`），慢但细节是真的。
 - **布局存档**：右键画布 →「导出布局 JSON」（`Ctrl/⌘+S`）写出 `canvas-layout-YYYYMMDD-HHmm.json`（`version:1`，只含节点坐标与视图），「导入布局 JSON…」按文件名回填，缺失的图跳过并报数量。
 - **空态 / 可访问性**：空画布与筛选无结果各有引导文案；状态条 `role="status" aria-live="polite"`；画幅/质量/模型下拉带可见 label；全站 `:focus-visible` 焦点环。
 
@@ -109,7 +112,8 @@ tlcomfyui:
 | POST | `/delete` | `{file}` 或 `{files}`，`soft:true` 进回收站 |
 | POST | `/restore` | `{ids}` 从回收站还原 |
 | POST | `/trash/purge` | `{olderThanDays}`（默认 30） |
-| POST | `/save-image` | `{data: dataURL, source?, label?, scale?}`，放大产物落盘（PNG，上限 96MB） |
+| POST | `/save-image` | `{data: dataURL, source?, label?, scale?}`，放大/重绘产物落盘（PNG，上限 96MB） |
+| POST | `/api-edit` | `{image: dataURL, prompt, size?, model?}`，单张瓦片转 `/images/edits` 重绘，只回 `data` 不落盘（一次一片，串行） |
 | POST | `/mask` | 蒙版重绘的 dataURL（PNG） |
 | POST | `/optimize` | 用宿主 LLM 优化提示词 |
 | POST | `/comfyui/start` · `/comfyui/stop` | 手动拉起 / 关闭本机 ComfyUI |
