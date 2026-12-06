@@ -4758,12 +4758,9 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
 .tlcx-bare{height:26px;padding:0 15px 0 4px;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary);font:12px/1 system-ui,-apple-system,"Segoe UI",sans-serif;cursor:pointer;appearance:none;-webkit-appearance:none;box-shadow:none}
 .tlcx-bare:hover{color:var(--dsw-alias-label-primary)}
 .tlcx-bare:focus-visible{outline:none;box-shadow:0 0 0 2px var(--dsw-alias-brand-primary)}
-.tlcx-mini:hover{color:var(--dsw-alias-label-primary)}
-.tlcx-mini:focus-visible{outline:none;box-shadow:0 0 0 2px var(--dsw-alias-brand-primary)}
 .tlcx-size-input{width:82px;padding:0 6px;background:transparent;border:0;border-bottom:1px solid var(--dsw-alias-border-l1);border-radius:0;color:var(--dsw-alias-label-primary)}
 .tlcx-card-slim{gap:6px;padding:8px 10px}
 .tlcx-card-slim .tlcx-image{max-height:280px;object-fit:contain}
-.tlcx-mini:focus-visible{outline:none;box-shadow:0 0 0 2px var(--dsw-alias-brand-primary)}
 /* 开关打开后：正反向提示词与设置面板全部收起，只留进度与成图 */
 .tlcx-pill{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 9px;border-radius:999px;border:1px solid var(--dsw-alias-border-l1);background:transparent;color:var(--dsw-alias-label-secondary);font:12px/1 system-ui,-apple-system,"Segoe UI",sans-serif;cursor:pointer;white-space:nowrap}
   .tlcx-pill:hover{color:var(--dsw-alias-label-primary);border-color:var(--dsw-alias-border-l2)}
@@ -4862,6 +4859,19 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
       }
 
       // ── 工具条里的尺寸 / 比例 / 模型（和「生图」按钮同一行）──────────────────
+      // 工具条容器的定位：宿主类名不稳定（实测 composer 根是 GRgSLq_root，没有 InputBar），
+      // 所以先按类名猜，再退化成「带 textbox/contenteditable 的祖先」。隐藏 scope 与 Enter 守卫共用这一份。
+      const composerRoot = (node) => {
+        if (!node) return null
+        const byClass = node.closest('[class*="InputBar"]')
+        if (byClass) return byClass
+        let el = node
+        for (let i = 0; i < 10 && el; i += 1) {
+          if (el !== node && el.querySelector('[role="textbox"],[contenteditable="true"]')) return el
+          el = el.parentElement
+        }
+        return null
+      }
       function ImageGenControls(props) {
         const key = props && props.sessionId ? String(props.sessionId) : 'anon'
         const state = useSession(key)
@@ -4869,36 +4879,39 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
 
         useEffect(() => {
           if (!state.enabled) return undefined
-          const SEL = '[data-slot="conversation.input.permission"]'
           const hidden = new Set()
-          const scopeOf = (node) => {
-            let el = node
-            for (let i = 0; i < 8 && el; i += 1) {
-              if (el.querySelector(SEL)) return el
-              el = el.parentElement
-            }
-            return null
+          const KEYS = ['完全权限', '自动继续', 'AI 控制电脑', '召唤专家', '专家团', '专家']
+          const norm = (s) => String(s || '').replace(/\s+/g, '')
+          const hide = (el, node) => {
+            if (!el || el === node || el.contains(node) || node.contains(el)) return
+            if (el.querySelector('input,textarea,select')) return
+            hidden.add(el)
+            if (el.style.display !== 'none') el.style.display = 'none'
           }
-          const LABELS = ['完全权限', '自动继续', 'AI 控制电脑', '专家团', '专家']
           const apply = () => {
             const node = hostRef.current
             if (!node) return
-            const bar = node.closest('[class*="InputBar"]') || scopeOf(node)
+            const bar = composerRoot(node)
             if (!bar) return
-            bar.querySelectorAll('button,[role="button"],[class*="permission"],[class*="mode"],[class*="expert"]').forEach((el) => {
-              if (el === node || el.contains(node) || node.contains(el)) return
+            bar.querySelectorAll('button,[role="button"],[role="switch"]').forEach((el) => {
               if (el.getBoundingClientRect().height > 40) return
-              if (el.querySelector('input,textarea,select')) return
-              const text = (el.textContent || '').replace(/\s+/g, '')
-              if (!text || LABELS.indexOf(text) < 0) return
-              hidden.add(el)
-              if (el.style.display !== 'none') el.style.display = 'none'
+              const name = norm(el.getAttribute('aria-label') || '') + norm(el.textContent)
+              if (!name) return
+              if (!KEYS.some((k) => name.indexOf(k) >= 0)) return
+              hide(el, node)
+            })
+            bar.querySelectorAll('span,p').forEach((el) => {
+              if (el.childElementCount) return
+              if (el.getBoundingClientRect().height > 40) return
+              const text = norm(el.textContent)
+              if (!text || KEYS.indexOf(text) < 0) return
+              hide(el, node)
             })
           }
           apply()
           const observer = new MutationObserver(() => apply())
           const self = hostRef.current
-          const scope0 = self ? scopeOf(self) : null
+          const scope0 = composerRoot(self)
           if (scope0) observer.observe(scope0, { childList: true, subtree: true })
           const timer = setInterval(apply, 400)
           return () => {
@@ -4927,7 +4940,7 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
             if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return
             const target = event.target
             if (!target || typeof target.closest !== 'function') return
-            if (!target.closest('[class*="InputBar"]')) return
+            if (!composerRoot(target)) return
             event.preventDefault()
             event.stopPropagation()
             actions.fire(key)

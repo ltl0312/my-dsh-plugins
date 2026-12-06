@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-tlcomfyui",
-  "version": "0.20.5",
+  "version": "0.20.6",
   "private": true,
   "license": "MIT",
   "description": "把本地 ComfyUI（Qwen-Image 2.1 GGUF + 4x-UltraSharp）与任意 OpenAI 兼容生图 API（gpt-image 系列）一起接成 dsh 的生图工具 tlcomfyui_paint，并配一块无限画布面板：双引擎切换、模型/画幅选择、软删除与撤销、回收站、布局存档、产物落盘与尺寸回报",
