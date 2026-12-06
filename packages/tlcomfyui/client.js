@@ -4658,6 +4658,18 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
         optimize(key) {
           optimizePrompt(key)
         },
+        async fire(key) {
+          const before = store.ensure(key)
+          if (before.submitting) return
+          if (before.job && (before.job.state === 'queued' || before.job.state === 'running')) return
+          const draft = draftOf(key)
+          const text = asTrimmed(before.positive || (draft && draft.text))
+          if (!text) return
+          store.patch(key, { positive: text, error: '' })
+          await optimizePrompt(key)
+          const after = store.ensure(key)
+          await submitPaint(key, { prompt: asTrimmed(after.positive) || text })
+        },
         syncDraft(key) {
           const draft = draftOf(key)
           if (!draft.text) {
@@ -4732,7 +4744,13 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
       // ── 样式（只读宿主 token）──────────────────────────────────────────────────
       const CSS = `
   .tlcx-wrap{display:inline-flex;align-items:center;gap:6px;position:relative}
-  .tlcx-pill{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 8px;border-radius:999px;border:1px solid var(--dsw-alias-border-l1);background:transparent;color:var(--dsw-alias-label-secondary);font:12px/1 system-ui,-apple-system,"Segoe UI",sans-serif;cursor:pointer;white-space:nowrap}
+  .tlcx-inline{display:inline-flex;align-items:center;gap:6px}
+.tlcx-inline:empty{display:none}
+.tlcx-mini{height:24px;max-width:158px;padding:0 6px;border-radius:8px;border:1px solid var(--dsw-alias-border-l1);background:transparent;color:var(--dsw-alias-label-secondary);font:12px/1 system-ui,-apple-system,"Segoe UI",sans-serif;cursor:pointer}
+.tlcx-mini:focus-visible{outline:none;box-shadow:0 0 0 2px var(--dsw-alias-brand-primary)}
+/* 开关打开后：正反向提示词与设置面板全部收起，只留进度与成图 */
+.tlcx-card .tlcx-grid,.tlcx-card .tlcx-prompt,.tlcx-card .tlcx-negative,.tlcx-card .tlcx-actions,.tlcx-card .tlcx-hints{display:none!important}
+.tlcx-pill{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 9px;border-radius:999px;border:1px solid var(--dsw-alias-border-l1);background:transparent;color:var(--dsw-alias-label-secondary);font:12px/1 system-ui,-apple-system,"Segoe UI",sans-serif;cursor:pointer;white-space:nowrap}
   .tlcx-pill:hover{color:var(--dsw-alias-label-primary);border-color:var(--dsw-alias-border-l2)}
   .tlcx-pill:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
   .tlcx-pill.is-on{color:var(--dsw-alias-brand-primary);border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 45%,var(--dsw-alias-border-l1));background:color-mix(in srgb,var(--dsw-alias-brand-primary) 12%,transparent)}
@@ -4806,7 +4824,7 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
         const failed = Boolean(state.error)
         const className =
           'tlcx-pill' + (state.enabled ? ' is-on' : '') + (busy ? ' is-busy' : '') + (!busy && failed && state.enabled ? ' is-error' : '')
-        const label = busy ? '生图中' : state.enabled ? '生图 · 开' : '生图'
+        const label = busy ? '生图中' : '生图'
         return h(
           'span',
           { className: 'tlcx-wrap' },
@@ -4826,6 +4844,98 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
             h('span', null, label),
           ),
         )
+      }
+
+      // ── 工具条里的尺寸 / 比例 / 模型（和「生图」按钮同一行）──────────────────
+      function ImageGenControls(props) {
+        const key = props && props.sessionId ? String(props.sessionId) : 'anon'
+        const state = useSession(key)
+        const hostRef = useRef(null)
+
+        useEffect(() => {
+          const node = hostRef.current
+          const on = Boolean(state.enabled)
+          if (!node) return undefined
+          const bar = node.closest('[class*="InputBar"]') || node.parentElement
+          if (!bar) return undefined
+          const labels = ['完全权限', '自动继续', '跟随默认', 'AI 控制电脑', '专家']
+          const targets = bar.querySelectorAll('button, [role="button"], [class*="modes"], [class*="standardControls"]')
+          targets.forEach((el) => {
+            if (el.contains(node) || node.contains(el)) return
+            const text = el.textContent || ''
+            const hit = labels.some((label) => text.includes(label)) || /modes|standardControls/.test(String(el.className))
+            if (!hit) return
+            if (on) {
+              if (el.dataset.tlcxHidden === undefined) {
+                el.dataset.tlcxHidden = el.style.display || ''
+                el.style.display = 'none'
+              }
+            } else if (el.dataset.tlcxHidden !== undefined) {
+              el.style.display = el.dataset.tlcxHidden
+              delete el.dataset.tlcxHidden
+            }
+          })
+          return () => {
+            targets.forEach((el) => {
+              if (el.dataset.tlcxHidden !== undefined) {
+                el.style.display = el.dataset.tlcxHidden
+                delete el.dataset.tlcxHidden
+              }
+            })
+          }
+        }, [state.enabled])
+
+        useEffect(() => {
+          if (!state.enabled) return undefined
+          const onKey = (event) => {
+            if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return
+            const target = event.target
+            if (!target || typeof target.closest !== 'function') return
+            if (!target.closest('[class*="InputBar"]')) return
+            event.preventDefault()
+            event.stopPropagation()
+            actions.fire(key)
+          }
+          window.addEventListener('keydown', onKey, true)
+          return () => window.removeEventListener('keydown', onKey, true)
+        }, [state.enabled, key])
+
+        if (!state.enabled) return h('span', { ref: hostRef, className: 'tlcx-inline' })
+        const config = state.config
+        const qualities = (config && config.qualities) || DEFAULT_QUALITIES
+        const ratios = (config && config.ratios) ? Object.keys(config.ratios).map((k) => ({ key: k, label: k })) : DEFAULT_RATIOS
+        const provider = findProvider(config, state.providerId)
+        const models = (provider && provider.models) || []
+        const busy = state.submitting || (state.job && (state.job.state === 'queued' || state.job.state === 'running'))
+        return h('span', { ref: hostRef, className: 'tlcx-inline' }, [
+          h('select', {
+            key: 'size',
+            className: 'tlcx-mini',
+            value: state.quality,
+            'aria-label': '生成尺寸',
+            title: '生成尺寸（清晰度档）',
+            onChange: (event) => actions.setField(key, 'quality', event.target.value),
+          }, qualities.map((item) => h('option', { key: item.key, value: item.key }, item.label || item.key))),
+          h('select', {
+            key: 'ratio',
+            className: 'tlcx-mini',
+            value: state.ratio,
+            'aria-label': '画面比例',
+            title: '画面比例',
+            onChange: (event) => actions.setField(key, 'ratio', event.target.value),
+          }, ratios.map((item) => h('option', { key: item.key, value: item.key }, item.label || item.key))),
+          h('select', {
+            key: 'model',
+            className: 'tlcx-mini',
+            value: state.modelId,
+            'aria-label': '生图模型',
+            title: '生图模型',
+            disabled: busy || models.length === 0,
+            onChange: (event) => actions.setField(key, 'modelId', event.target.value),
+          }, models.length === 0
+            ? [h('option', { key: '_none', value: '' }, '无可用模型')]
+            : models.map((item) => h('option', { key: item.id, value: item.id }, item.label || item.id))),
+        ])
       }
 
       // ── 结果卡片 + 设置面板（conversation.input.dock）─────────────────────────
@@ -5177,17 +5287,30 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
       }
 
       if (!ctx || !ctx.slots || typeof ctx.slots.inject !== 'function') return
-      ctx.slots.inject('conversation.composer.dock', () =>
+      // 工具条行（和「完全权限 / 自动继续 / 模型选择器」同一行）
+      ctx.slots.inject('conversation.input.left', () =>
         ctx.slots.register(
           {
-            name: 'conversation.composer.dock',
+            name: 'conversation.input.left',
             id: 'tlcomfyui-imagegen',
-            order: -10,
+            order: 40,
             inject: (sessionId) => ({ sessionId }),
           },
           ImageGenPill,
         ),
       )
+      ctx.slots.inject('conversation.input.left', () =>
+        ctx.slots.register(
+          {
+            name: 'conversation.input.left',
+            id: 'tlcomfyui-imagegen-controls',
+            order: 41,
+            inject: (sessionId) => ({ sessionId }),
+          },
+          ImageGenControls,
+        ),
+      )
+      // 结果只留进度与成图
       ctx.slots.inject('conversation.input.dock', () =>
         ctx.slots.register(
           {

@@ -43,7 +43,7 @@ describe('会话生图开关接线（已并进 client.js）', () => {
 
   it('两个 slot 都注册了：composer.dock 的 pill + input.dock 的卡片', () => {
     const text = source()
-    expect(text).toContain('conversation.composer.dock')
+    expect(text).toContain("conversation.input.left")
     expect(text).toContain('conversation.input.dock')
     expect(text).toContain('ctx.slots.register')
     expect(text).toContain("id: 'tlcomfyui-imagegen'")
