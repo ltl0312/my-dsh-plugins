@@ -4337,7 +4337,11 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
 
       function findProvider(config, providerId) {
         if (!config) return null
-        return config.providers.find((p) => p.id === providerId) || null
+        const list = config.providers || []
+        const hit = list.find((p) => p.id === providerId)
+        if (hit) return hit
+        const withModels = list.filter((p) => p.models && p.models.length)
+        return withModels.find((p) => p.available) || withModels[0] || list[0] || null
       }
 
       function findModel(config, providerId, modelId) {
@@ -4746,10 +4750,12 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
   .tlcx-wrap{display:inline-flex;align-items:center;gap:6px;position:relative}
   .tlcx-inline{display:inline-flex;align-items:center;gap:6px}
 .tlcx-inline:empty{display:none}
-.tlcx-mini{height:24px;max-width:158px;padding:0 6px;border-radius:8px;border:1px solid var(--dsw-alias-border-l1);background:transparent;color:var(--dsw-alias-label-secondary);font:12px/1 system-ui,-apple-system,"Segoe UI",sans-serif;cursor:pointer}
+.tlcx-mini{height:28px;max-width:156px;padding:0 10px;border-radius:999px;border:1px solid transparent;background:var(--dsw-alias-bg-layer-2, rgba(127,127,127,.12));color:var(--dsw-alias-label-secondary);font:12px/1 system-ui,-apple-system,"Segoe UI",sans-serif;cursor:pointer;appearance:none;-webkit-appearance:none;background-image:linear-gradient(45deg,transparent 50%,currentColor 50%),linear-gradient(135deg,currentColor 50%,transparent 50%);background-position:calc(100% - 13px) 12px,calc(100% - 9px) 12px;background-size:4px 4px,4px 4px;background-repeat:no-repeat;padding-right:24px}
+.tlcx-mini:hover{background-color:var(--dsw-alias-bg-layer-3, rgba(127,127,127,.18));color:var(--dsw-alias-label-primary)}
+.tlcx-card-slim{gap:6px;padding:8px 10px}
+.tlcx-card-slim .tlcx-image{max-height:280px;object-fit:contain}
 .tlcx-mini:focus-visible{outline:none;box-shadow:0 0 0 2px var(--dsw-alias-brand-primary)}
 /* 开关打开后：正反向提示词与设置面板全部收起，只留进度与成图 */
-.tlcx-card .tlcx-grid,.tlcx-card .tlcx-prompt,.tlcx-card .tlcx-negative,.tlcx-card .tlcx-actions,.tlcx-card .tlcx-hints{display:none!important}
 .tlcx-pill{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 9px;border-radius:999px;border:1px solid var(--dsw-alias-border-l1);background:transparent;color:var(--dsw-alias-label-secondary);font:12px/1 system-ui,-apple-system,"Segoe UI",sans-serif;cursor:pointer;white-space:nowrap}
   .tlcx-pill:hover{color:var(--dsw-alias-label-primary);border-color:var(--dsw-alias-border-l2)}
   .tlcx-pill:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
@@ -4853,30 +4859,41 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
         const hostRef = useRef(null)
 
         useEffect(() => {
-          const node = hostRef.current
-          const on = Boolean(state.enabled)
-          if (!node) return undefined
-          const bar = node.closest('[class*="InputBar"]') || node.parentElement
-          if (!bar) return undefined
+          if (!state.enabled) return undefined
+          const sel = 'button, [role="button"], [class*="modes"], [class*="standardControls"], [class*="autoContinue"], [class*="modesRow"]'
           const labels = ['完全权限', '自动继续', '跟随默认', 'AI 控制电脑', '专家']
-          const targets = bar.querySelectorAll('button, [role="button"], [class*="modes"], [class*="standardControls"]')
-          targets.forEach((el) => {
-            if (el.contains(node) || node.contains(el)) return
-            const text = el.textContent || ''
-            const hit = labels.some((label) => text.includes(label)) || /modes|standardControls/.test(String(el.className))
-            if (!hit) return
-            if (on) {
-              if (el.dataset.tlcxHidden === undefined) {
-                el.dataset.tlcxHidden = el.style.display || ''
-                el.style.display = 'none'
-              }
-            } else if (el.dataset.tlcxHidden !== undefined) {
-              el.style.display = el.dataset.tlcxHidden
-              delete el.dataset.tlcxHidden
+          const touches = new Set()
+          const apply = () => {
+            const node = hostRef.current
+            if (!node) return
+            const bar = node.closest('[class*="InputBar"]') || node.parentElement
+            if (!bar) return
+            bar.querySelectorAll(sel).forEach((el) => {
+              if (el === node || el.contains(node) || node.contains(el)) return
+              const text = el.textContent || ''
+              const hit = labels.some((label) => text.includes(label)) || /modes|standardControls|autoContinue/i.test(String(el.className))
+              if (!hit) return
+              if (el.dataset.tlcxHidden === undefined) el.dataset.tlcxHidden = el.style.display || ''
+              el.style.display = 'none'
+              touches.add(el)
+            })
+          }
+          apply()
+          const observer = new MutationObserver(() => apply())
+          const watch = () => {
+            const node = hostRef.current
+            const bar = node && (node.closest('[class*="InputBar"]') || node.parentElement)
+            if (bar && !observer.__tlcxBound) {
+              observer.observe(bar, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class'] })
+              observer.__tlcxBound = true
             }
-          })
+          }
+          watch()
+          const timer = setInterval(() => { apply(); watch() }, 500)
           return () => {
-            targets.forEach((el) => {
+            clearInterval(timer)
+            observer.disconnect()
+            touches.forEach((el) => {
               if (el.dataset.tlcxHidden !== undefined) {
                 el.style.display = el.dataset.tlcxHidden
                 delete el.dataset.tlcxHidden
@@ -5271,15 +5288,20 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
             )
           : null
 
+        // 设置项都在输入框工具条那一行，这里只留进度与成图（不重复暴露提示词）
+        const showCard = Boolean(running || state.error || active || noKey || state.configError)
+        if (!showCard) return null
         return h(
           'div',
-          { className: 'tlcx-card', 'data-tlcx': 'imagegen' },
-          header,
-          h('div', { className: 'tlcx-grid' }, ratioBlock, qualityBlock, modelBlock),
-          promptBlock,
-          negativeBlock,
-          hints,
-          actionRow,
+          { className: 'tlcx-card tlcx-card-slim', 'data-tlcx': 'imagegen' },
+          h(
+            'div',
+            { className: 'tlcx-head', key: 'head' },
+            h('span', { className: 'tlcx-title' }, ICONS.spark(14), h('span', null, '生图')),
+            h('span', { className: 'tlcx-hint' }, running ? '正在出图…' : active ? active.width + '×' + active.height : state.error ? '上次没成功' : '待生成'),
+            h('span', { className: 'tlcx-spacer' }),
+            h('button', { type: 'button', className: 'tlcx-btn', onClick: () => actions.close(key), title: '关闭生图，恢复原来的输入框' }, ICONS.close(13), h('span', null, '关闭')),
+          ),
           progressCard,
           errorCard,
           resultCard,
