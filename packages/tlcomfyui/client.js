@@ -596,6 +596,9 @@ window.__ModuleLoader__.load({
       // 放大任务（同一时间只跑一个，8K 重采样吃内存）
       const [upscaling, setUpscaling] = useState(null)
       const upscalingRef = useRef(false)
+      const [editPrompt, setEditPrompt] = useState('')
+      const [editing, setEditing] = useState(false)
+      const editingRef = useRef(false)
       const [background, setBackground] = useState('dot')
       const [hidden, setHidden] = useState(() => readHidden())
       const [confirming, setConfirming] = useState(null)
@@ -1920,6 +1923,57 @@ window.__ModuleLoader__.load({
           }
         },
         [refreshGallery],
+      )
+
+      // 图生图 / 按提示词改图：拿选中这张当底图交给 /img2img，回来的成品落到它右边并选中。
+      // 与「放大」不同，这条会让模型真的重画一遍，画幅/模型沿用工具栏当前的设置。
+      const editWithPrompt = useCallback(
+        async (node, text) => {
+          if (!node || editingRef.current) return
+          const promptText = String(text || '').trim()
+          if (!promptText) {
+            setStatus({ kind: 'error', text: '先写一句要怎么改' })
+            return
+          }
+          editingRef.current = true
+          setEditing(true)
+          setStatus({ kind: 'busy', text: '正在按提示词改图（约 20~60 秒）…' })
+          try {
+            const saved = await api('/img2img', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                source: node.file,
+                prompt: promptText,
+                provider: apiProvider,
+                model: apiModel,
+                aspectRatio: ratio,
+                quality,
+              }),
+            })
+            await refreshGallery({ fit: false })
+            const fresh = (nodesRef.current || []).find((item) => item.file === saved.file)
+            if (fresh) {
+              const placed = { ...fresh, x: node.x + (node.w || 360) + 48, y: node.y }
+              const list = nodesRef.current.map((item) => (item.id === placed.id ? placed : item))
+              setNodes(list)
+              writeStore(list, viewRef.current)
+              setSelected(placed.id)
+            }
+            setStatus({
+              kind: 'ok',
+              text: '已改好：' + saved.width + '×' + saved.height + '（' + (saved.model || '未知模型') + '）',
+            })
+            setEditPrompt('')
+          } catch (error) {
+            const message = (error && error.message) || '改图失败'
+            setStatus({ kind: 'error', text: message })
+          } finally {
+            editingRef.current = false
+            setEditing(false)
+          }
+        },
+        [apiModel, apiProvider, quality, ratio, refreshGallery],
       )
 
       // override 用于「同种子再画一张」：把那张图的 prompt / 画幅 / 档位 / seed 原样带回去
@@ -3406,6 +3460,33 @@ window.__ModuleLoader__.load({
                 h('span', null, '重绘 8K'),
               ),
               h(
+                'div',
+                { className: 'tlc-edit-row', key: 'edit-row' },
+                h('textarea', {
+                  className: 'tlc-input tlc-edit-input',
+                  rows: 2,
+                  placeholder: '在这张图上改什么？（例：天空换成黄昏，人物姿势保持不动）',
+                  value: editPrompt,
+                  onChange: (event) => setEditPrompt(event.target.value),
+                  onKeyDown: (event) => {
+                    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+                      event.preventDefault()
+                      editWithPrompt(detailNode, editPrompt)
+                    }
+                  },
+                }),
+                h(
+                  'button',
+                  {
+                    className: 'tlc-button tlc-primary',
+                    title: '把这张当底图交给 /img2img 重画一遍（Ctrl/⌘+Enter）',
+                    disabled: editing || !editPrompt.trim(),
+                    onClick: () => editWithPrompt(detailNode, editPrompt),
+                  },
+                  h(IconSpark, { size: 14 }),
+                  h('span', null, editing ? '改图中…' : '按提示词改图'),
+                ),
+              ),              h(
                 'button',
                 {
                   className: 'tlc-button',
@@ -3498,6 +3579,10 @@ window.__ModuleLoader__.load({
                   menuSep('s1b'),
                   menuItem('下载', () => downloadImage(menuNode.file)),
                   menuItem('另存为…', () => saveImageAs(menuNode.file)),
+                  menuItem('按提示词改图…', () => {
+                    setSelected(menuNode.id)
+                    setStatus({ kind: 'idle', text: '在右侧详情面板写一句要求，再点「按提示词改图」' })
+                  }),
                   menuSep('s2'),
                   menuItem('从画布移除（文件保留）', () => dropNode(menuNode.file)),
                   menuItem(
@@ -3761,6 +3846,8 @@ body.tlcomfyui-busy .tlc-spin{animation-play-state:running !important}
 .tlc-engine-state{font-size:11px;white-space:nowrap}
 .tlc-engine-state.is-warn{color:var(--dsw-alias-state-warn-primary)}
 /* —— 删除撤销条 —— */
+.tlc-edit-row{display:flex;gap:8px;align-items:flex-end;margin:8px 0 4px}
+.tlc-edit-input{flex:1 1 auto;min-height:46px;resize:vertical;font-size:12px;line-height:1.45}
 .tlc-undo{position:absolute;left:50%;bottom:56px;transform:translateX(-50%);z-index:30;display:flex;align-items:center;gap:10px;min-height:36px;max-width:min(520px,calc(100% - 32px));padding:6px 8px 6px 12px;overflow:hidden;border-radius:10px;border:1px solid var(--dsw-alias-border-l1);background-color:var(--tlc-base);background-image:linear-gradient(var(--tlc-surface-2),var(--tlc-surface-2));box-shadow:0 10px 30px rgba(0,0,0,.28);font-size:12px;animation:tlc-rise .16s cubic-bezier(.2,0,0,1)}
 .tlc-undo-text{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tlc-undo-btn{flex:none;white-space:nowrap;height:24px;padding:0 10px;border-radius:7px;font:inherit;font-size:12px;font-weight:600;cursor:pointer;color:var(--dsw-alias-brand-primary);border:1px solid color-mix(in srgb,var(--dsw-alias-brand-primary) 55%,transparent);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 14%,transparent)}
@@ -3839,6 +3926,1281 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
 
     // ── 模块定义 ─────────────────────────────────────────────────────────
 
+    // ── 会话输入框里的「生图」开关（composer dock + input dock）────────────────
+    //
+    // 宿主只加载 exports["./client"] 这一个 bundle（见 dsh-client-modules/lib/index.js:199-209
+    // 的 clientExportOf：只读 exports["./client"]，dsh.client 也只解析出单个 decl），
+    // 所以第二个文件不会被挂载 —— client-composer.js 的实现被并进这份文件，
+    // 由同一个模块的 apply() 调 mountComposer(ctx)。源文件仍保留一份，便于单读、单测。
+    function mountComposer(ctx) {
+      const React = require('react')
+      const h = React.createElement
+      const { useState, useEffect, useRef, useCallback } = React
+
+      const API = '/tlcomfyui-canvas'
+      const STYLE_ID = 'tlcomfyui-composer-style'
+      const PREFS_KEY = 'tlcomfyui-composer.v1'
+      const PANEL_ID = 'tlcomfyui'
+      const POLL_MS = 1500
+      const MAX_RESULTS = 12
+      const POLL_MAX_FAILS = 5
+
+      const DEFAULT_RATIOS = [
+        { key: '1:1', label: '1:1' },
+        { key: '4:3', label: '4:3' },
+        { key: '3:4', label: '3:4' },
+        { key: '16:9', label: '16:9' },
+        { key: '9:16', label: '9:16' },
+        { key: '3:2', label: '3:2' },
+        { key: '2:3', label: '2:3' },
+      ]
+
+      const DEFAULT_QUALITIES = [
+        { key: '1k', label: '1K' },
+        { key: '2k', label: '2K' },
+        { key: '4k', label: '4K' },
+        { key: '8k', label: '8K' },
+      ]
+
+      const CUSTOM_RATIO = 'custom'
+
+      // ── 图标：全部内联 SVG，stroke 跟随 currentColor ───────────────────────────
+      function svg(size, children) {
+        return h(
+          'svg',
+          {
+            width: size,
+            height: size,
+            viewBox: '0 0 24 24',
+            fill: 'none',
+            stroke: 'currentColor',
+            strokeWidth: 1.7,
+            strokeLinecap: 'round',
+            strokeLinejoin: 'round',
+            'aria-hidden': 'true',
+            focusable: 'false',
+          },
+          children,
+        )
+      }
+
+      const ICONS = {
+        spark(size = 14) {
+          return svg(size, [
+            h('path', { key: 'a', d: 'M12 3.5l1.9 5.1 5.1 1.9-5.1 1.9L12 17.5l-1.9-5.1L5 10.5l5.1-1.9z' }),
+            h('path', { key: 'b', d: 'M18.5 16.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z' }),
+          ])
+        },
+        image(size = 14) {
+          return svg(size, [
+            h('rect', { key: 'a', x: 3, y: 4, width: 18, height: 16, rx: 3 }),
+            h('circle', { key: 'b', cx: 8.5, cy: 9.5, r: 1.5 }),
+            h('path', { key: 'c', d: 'M21 15.5l-4.5-4.5L7 20.5' }),
+          ])
+        },
+        download(size = 14) {
+          return svg(size, [
+            h('path', { key: 'a', d: 'M12 4v10' }),
+            h('path', { key: 'b', d: 'M8 11l4 4 4-4' }),
+            h('path', { key: 'c', d: 'M4.5 19.5h15' }),
+          ])
+        },
+        grid(size = 14) {
+          return svg(size, [
+            h('rect', { key: 'a', x: 4, y: 4, width: 16, height: 16, rx: 3 }),
+            h('path', { key: 'b', d: 'M4 10h16' }),
+            h('path', { key: 'c', d: 'M10 4v16' }),
+          ])
+        },
+        retry(size = 14) {
+          return svg(size, [
+            h('path', { key: 'a', d: 'M20 12a8 8 0 1 1-2.4-5.7' }),
+            h('path', { key: 'b', d: 'M20 4.5V10h-5.5' }),
+          ])
+        },
+        close(size = 14) {
+          return svg(size, [
+            h('path', { key: 'a', d: 'M6.5 6.5l11 11' }),
+            h('path', { key: 'b', d: 'M17.5 6.5l-11 11' }),
+          ])
+        },
+        sync(size = 14) {
+          return svg(size, [
+            h('path', { key: 'a', d: 'M4.5 10.5A7.5 7.5 0 0 1 18 6.4' }),
+            h('path', { key: 'b', d: 'M19.5 13.5A7.5 7.5 0 0 1 6 17.6' }),
+            h('path', { key: 'c', d: 'M18 3v3.4h-3.4' }),
+            h('path', { key: 'd', d: 'M6 21v-3.4h3.4' }),
+          ])
+        },
+      }
+
+      // ── 小工具 ────────────────────────────────────────────────────────────────
+      function messageOf(err) {
+        if (!err) return '未知错误'
+        if (typeof err === 'string') return err
+        if (err.message) return String(err.message)
+        return String(err)
+      }
+
+      function asTrimmed(value) {
+        return typeof value === 'string' ? value.trim() : ''
+      }
+
+      function gcd(a, b) {
+        let x = Math.abs(Math.round(a))
+        let y = Math.abs(Math.round(b))
+        while (y) {
+          const t = x % y
+          x = y
+          y = t
+        }
+        return x || 1
+      }
+
+      // 把 1024x768 这样的自定义尺寸折成最简比例（API 引擎按比例出图，像素由模型决定）
+      function ratioFromSize(width, height) {
+        const w = Number(width)
+        const hh = Number(height)
+        if (!Number.isFinite(w) || !Number.isFinite(hh) || w <= 0 || hh <= 0) return ''
+        const d = gcd(w, hh)
+        return Math.round(w / d) + ':' + Math.round(hh / d)
+      }
+
+      function parseWxH(text) {
+        const m = /^\s*(\d{2,5})\s*[x×*,:]\s*(\d{2,5})\s*$/i.exec(String(text || ''))
+        if (!m) return null
+        return { width: Number(m[1]), height: Number(m[2]) }
+      }
+
+      function formatSeconds(ms) {
+        const n = typeof ms === 'number' && ms > 0 ? ms : 0
+        if (!n) return ''
+        return n < 1000 ? Math.round(n) + 'ms' : (n / 1000).toFixed(1) + 's'
+      }
+
+      async function readJson(res) {
+        try {
+          return await res.json()
+        } catch {
+          return null
+        }
+      }
+
+      function errorTextOf(body, res) {
+        if (body) {
+          if (typeof body.error === 'string') return body.error + (body.hint ? '（' + body.hint + '）' : '')
+          if (body.error && typeof body.error === 'object') return String(body.error.message || body.error.code || '')
+          if (body.message) return String(body.message)
+        }
+        return 'HTTP ' + (res ? res.status : '?')
+      }
+
+      // ── 偏好（比例/质量/模型）：跨会话记住上一次的选择 ─────────────────────────
+      function readPrefs() {
+        try {
+          const raw = window.localStorage.getItem(PREFS_KEY)
+          if (!raw) return {}
+          const parsed = JSON.parse(raw)
+          return parsed && typeof parsed === 'object' ? parsed : {}
+        } catch {
+          return {}
+        }
+      }
+
+      function writePrefs(patch) {
+        try {
+          const next = Object.assign(readPrefs(), patch)
+          window.localStorage.setItem(PREFS_KEY, JSON.stringify(next))
+        } catch {
+          /* 隐私模式 / 存储满：记住偏好不是必需功能 */
+        }
+      }
+
+      // ── 会话态仓库：pill 与结果卡片两个 slot 条目共享 ──────────────────────────
+      function emptyState() {
+        const prefs = readPrefs()
+        return {
+          enabled: false,
+          config: null,
+          configError: '',
+          loadingConfig: false,
+          providerId: typeof prefs.providerId === 'string' ? prefs.providerId : '',
+          modelId: typeof prefs.modelId === 'string' ? prefs.modelId : '',
+          ratio: typeof prefs.ratio === 'string' ? prefs.ratio : '1:1',
+          customSize: typeof prefs.customSize === 'string' ? prefs.customSize : '',
+          quality: typeof prefs.quality === 'string' ? prefs.quality : '2k',
+          positive: '',
+          negative: '',
+          optimize: 'idle', // idle | running | done | unavailable | error
+          optimizeNote: '',
+          submitting: false,
+          job: null, // { id, state, progress, elapsedMs, error }
+          pollFails: 0,
+          error: '',
+          errorRetryable: false,
+          lastRequest: null,
+          results: [], // 最新的在前
+          activeIndex: 0,
+          canvasNote: '',
+          drawer: true,
+        }
+      }
+
+      const store = {
+        map: new Map(),
+        subs: new Map(),
+        ensure(key) {
+          let state = this.map.get(key)
+          if (!state) {
+            state = emptyState()
+            this.map.set(key, state)
+          }
+          return state
+        },
+        peek(key) {
+          return this.map.get(key)
+        },
+        patch(key, patch) {
+          const prev = this.ensure(key)
+          const next = typeof patch === 'function' ? patch(prev) : Object.assign({}, prev, patch)
+          this.map.set(key, next)
+          const set = this.subs.get(key)
+          if (set) for (const fn of set) fn(next)
+          return next
+        },
+        subscribe(key, fn) {
+          let set = this.subs.get(key)
+          if (!set) {
+            set = new Set()
+            this.subs.set(key, set)
+          }
+          set.add(fn)
+          return () => {
+            set.delete(fn)
+          }
+        },
+      }
+
+      // ── 宿主 API 探测（全部可选，失败即降级）──────────────────────────────────
+      let activeCtx = null
+
+      function serviceOf(name) {
+        if (!activeCtx) return null
+        try {
+          if (typeof activeCtx.get === 'function') {
+            const got = activeCtx.get(name)
+            if (got) return got
+          }
+        } catch {
+          /* 服务未就绪 */
+        }
+        try {
+          return activeCtx[name] || null
+        } catch {
+          return null
+        }
+      }
+
+      // 拿到某个会话的输入框 shell（能读草稿、能改草稿）
+      function composerShell(sessionId) {
+        if (!sessionId) return null
+        const conversation = serviceOf('conversation')
+        const hub = conversation && conversation.input
+        if (!hub) return null
+        try {
+          if (typeof hub.shell === 'function') {
+            const shell = hub.shell(sessionId)
+            if (shell) return shell
+          }
+        } catch {
+          /* 换条路再试 */
+        }
+        try {
+          if (typeof hub.shellFor === 'function') {
+            const sessions = serviceOf('sessions')
+            const binding = sessions && typeof sessions.binding === 'function' ? sessions.binding(sessionId) : null
+            if (binding) return hub.shellFor(binding) || null
+          }
+        } catch {
+          /* 放弃：退化到卡片内输入 */
+        }
+        return null
+      }
+
+      // 读输入框纯文本：draftSnapshot 是主路径，snapshot.draft 是兜底
+      function readDraft(shell) {
+        if (!shell) return ''
+        try {
+          const snap = shell.draftSnapshot
+          if (typeof snap === 'string') return snap
+          if (snap && typeof snap.text === 'string') return snap.text
+          if (snap && typeof snap.draft === 'string') return snap.draft
+        } catch {
+          /* 继续兜底 */
+        }
+        try {
+          const live = shell.snapshot
+          if (live && typeof live.draft === 'string') return live.draft
+        } catch {
+          /* 读不到就是读不到 */
+        }
+        return ''
+      }
+
+      function writeDraft(shell, text) {
+        if (!shell || typeof text !== 'string') return false
+        try {
+          if (typeof shell.setDraft === 'function') {
+            shell.setDraft(text)
+            return true
+          }
+        } catch {
+          /* 再试 insertText */
+        }
+        try {
+          if (typeof shell.insertText === 'function') {
+            shell.insertText(text)
+            return true
+          }
+        } catch {
+          return false
+        }
+        return false
+      }
+
+      function draftOf(sessionId) {
+        const shell = composerShell(sessionId)
+        return { shell, text: asTrimmed(readDraft(shell)) }
+      }
+
+      // ── 配置归一化 ────────────────────────────────────────────────────────────
+      function normalizeModel(model) {
+        const id = String((model && model.id) || '')
+        return {
+          id,
+          label: String((model && model.label) || id),
+          capText: String((model && model.capText) || ''),
+          maxEdge: typeof (model && model.maxEdge) === 'number' ? model.maxEdge : 0,
+          supports8k: Boolean(model && model.supports8k),
+        }
+      }
+
+      function normalizeConfig(body) {
+        // GET /config 的真实形状：{ engines: { api: { providers: [{ id, label, available, keyEnv, models: [...] }] } }, ratios, qualities, optimizeAvailable }
+        // 模型字段：{ id, label, capText, maxEdge, supports8k }
+        const api = (body && body.engines && body.engines.api) || {}
+        let providers = Array.isArray(api.providers)
+          ? api.providers
+              .filter((p) => p && p.id)
+              .map((p) => ({
+                id: String(p.id),
+                label: String(p.label || p.id),
+                available: p.available !== false,
+                keyEnv: String(p.keyEnv || ''),
+                defaultModel: String(p.defaultModel || ''),
+                models: Array.isArray(p.models) ? p.models.map(normalizeModel) : [],
+              }))
+          : []
+        // 老版本 /config 只给扁平的 models 数组：折成一个匿名 provider
+        if (!providers.length && Array.isArray(api.models) && api.models.length) {
+          providers = [
+            {
+              id: 'default',
+              label: String(api.label || 'API'),
+              available: api.available !== false,
+              keyEnv: String(api.keyEnv || ''),
+              defaultModel: String(api.defaultModel || ''),
+              models: api.models.map(normalizeModel),
+            },
+          ]
+        }
+        const ratios =
+          Array.isArray(body && body.ratios) && body.ratios.length
+            ? body.ratios.filter((r) => r && r.key).map((r) => ({ key: String(r.key), label: String(r.label || r.key) }))
+            : DEFAULT_RATIOS
+        const qualities =
+          Array.isArray(body && body.qualities) && body.qualities.length
+            ? body.qualities
+                .filter((q) => q && q.key)
+                .map((q) => ({ key: String(q.key), label: String(q.label || q.key), apiOnly: q.apiOnly === true }))
+            : DEFAULT_QUALITIES
+        return {
+          providers,
+          ratios,
+          qualities,
+          defaultQuality: String((body && body.defaultQuality) || '2k'),
+          defaultAspectRatio: String((body && body.defaultAspectRatio) || '1:1'),
+          optimizeAvailable: !body || body.optimizeAvailable !== false,
+          apiAvailable: api.available !== false,
+        }
+      }
+
+      function findProvider(config, providerId) {
+        if (!config) return null
+        return config.providers.find((p) => p.id === providerId) || null
+      }
+
+      function findModel(config, providerId, modelId) {
+        const provider = findProvider(config, providerId)
+        if (!provider) return null
+        return provider.models.find((m) => m.id === modelId) || null
+      }
+
+      function effectiveRatio(state) {
+        if (state.ratio !== CUSTOM_RATIO) return state.ratio || '1:1'
+        const size = parseWxH(state.customSize)
+        if (!size) return ''
+        return ratioFromSize(size.width, size.height)
+      }
+
+      // 8K 只有部分 API 模型支持；不支持时静默降到 4K，并在 UI 上说明
+      function effectiveQuality(state, qualityOverride) {
+        const wanted = qualityOverride || state.quality || '2k'
+        if (wanted !== '8k') return wanted
+        const model = findModel(state.config, state.providerId, state.modelId)
+        if (model && model.supports8k === false) return '4k'
+        return wanted
+      }
+
+      // ── 网络层 ────────────────────────────────────────────────────────────────
+      async function loadConfig(key) {
+        store.patch(key, { loadingConfig: true, configError: '' })
+        try {
+          const res = await fetch(API + '/config', { headers: { accept: 'application/json' } })
+          const body = await readJson(res)
+          if (!res.ok) throw new Error(errorTextOf(body, res))
+          const config = normalizeConfig(body)
+          const prev = store.ensure(key)
+          const fallbackProvider = config.providers.find((p) => p.available) || config.providers[0] || null
+          const providerId =
+            config.providers.some((p) => p.id === prev.providerId) ? prev.providerId : (fallbackProvider && fallbackProvider.id) || ''
+          const provider = findProvider(config, providerId)
+          const models = (provider && provider.models) || []
+          const modelId =
+            models.some((m) => m.id === prev.modelId)
+              ? prev.modelId
+              : (models.find((m) => m.id === (provider && provider.defaultModel)) || models[0] || { id: '' }).id
+          const quality = config.qualities.some((q) => q.key === prev.quality) ? prev.quality : config.defaultQuality
+          const ratio =
+            prev.ratio === CUSTOM_RATIO || config.ratios.some((r) => r.key === prev.ratio) ? prev.ratio : config.defaultAspectRatio
+          store.patch(key, { config, loadingConfig: false, configError: '', providerId, modelId, quality, ratio })
+        } catch (err) {
+          store.patch(key, {
+            loadingConfig: false,
+            configError: '读取生图配置失败：' + messageOf(err) + '（可以重试）',
+          })
+        }
+      }
+
+      // 提示词优化：成功就回填；503（宿主没有 LLM）按原样使用并标注
+      async function optimizePrompt(key) {
+        const state = store.ensure(key)
+        const source = state.positive || draftOf(key).text
+        const prompt = asTrimmed(source)
+        if (!prompt) {
+          store.patch(key, { optimize: 'idle', optimizeNote: '提示词是空的：先在输入框或下方提示词框里写点什么' })
+          return
+        }
+        store.patch(key, { optimize: 'running', optimizeNote: '正在用宿主 LLM 优化提示词…', positive: prompt })
+        try {
+          const ratio = effectiveRatio(state) || undefined
+          const res = await fetch(API + '/optimize', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              prompt,
+              negativePrompt: state.negative || undefined,
+              ratio,
+              quality: effectiveQuality(state),
+            }),
+          })
+          const body = await readJson(res)
+          if (res.status === 503) {
+            store.patch(key, {
+              optimize: 'unavailable',
+              positive: prompt,
+              optimizeNote: '优化不可用：宿主没有可用的 LLM，已按原样使用你的提示词',
+            })
+            return
+          }
+          if (!res.ok) throw new Error(errorTextOf(body, res))
+          const positive = asTrimmed(String(body && (body.positive !== undefined ? body.positive : body.prompt !== undefined ? body.prompt : prompt)))
+          const negative = String((body && (body.negative !== undefined ? body.negative : body.negativePrompt)) || state.negative || '')
+          const { shell, text } = draftOf(key)
+          let filled = false
+          if (shell && text && text === prompt) filled = writeDraft(shell, positive)
+          const who = body && body.model ? String(body.provider || 'LLM') + ' · ' + String(body.model) : '宿主 LLM'
+          store.patch(key, {
+            optimize: 'done',
+            positive: positive || prompt,
+            negative,
+            optimizeNote:
+              '优化完成（' + who + '）' +
+              (shell && text === prompt && !filled ? '；输入框不可写，已填入下方提示词框' : ''),
+          })
+        } catch (err) {
+          store.patch(key, {
+            optimize: 'error',
+            positive: prompt,
+            optimizeNote: '优化失败：' + messageOf(err) + '（已按原样使用提示词）',
+          })
+        }
+      }
+
+      const timers = new Map()
+
+      function stopPolling(key) {
+        const timer = timers.get(key)
+        if (timer) {
+          clearTimeout(timer)
+          timers.delete(key)
+        }
+      }
+
+      function pollJob(key) {
+        stopPolling(key)
+        const tick = async () => {
+          const state = store.peek(key)
+          const job = state && state.job
+          if (!job || !job.id) {
+            timers.delete(key)
+            return
+          }
+          try {
+            const res = await fetch(API + '/job?id=' + encodeURIComponent(job.id), { headers: { accept: 'application/json' } })
+            const body = await readJson(res)
+            if (!res.ok || !body) throw new Error(errorTextOf(body, res))
+            if (body.state === 'done' && body.result) {
+              timers.delete(key)
+              const result = body.result
+              const file = String(result.file || '')
+              store.patch(key, (prev) => ({
+                ...prev,
+                job: null,
+                pollFails: 0,
+                error: '',
+                errorRetryable: false,
+                activeIndex: 0,
+                results: [
+                  {
+                    file,
+                    url: String(result.url || API + '/file/' + encodeURIComponent(file)),
+                    width: typeof result.width === 'number' ? result.width : 0,
+                    height: typeof result.height === 'number' ? result.height : 0,
+                    prompt: String(result.revisedPrompt || result.prompt || prev.positive || ''),
+                    model: String(result.model || prev.modelId || ''),
+                    provider: String(result.provider || prev.providerId || ''),
+                    elapsedMs: typeof body.elapsedMs === 'number' ? body.elapsedMs : typeof result.elapsedMs === 'number' ? result.elapsedMs : 0,
+                    ratio: String(result.ratioLabel || prev.ratio || ''),
+                    quality: prev.quality,
+                    revisedPrompt: String(result.revisedPrompt || ''),
+                  },
+                  ...prev.results,
+                ].slice(0, MAX_RESULTS),
+              }))
+              return
+            }
+            if (body.state === 'failed') {
+              timers.delete(key)
+              const detail = body.error || {}
+              const text = String(detail.message || detail.code || '生成失败')
+              store.patch(key, {
+                job: { ...job, state: 'failed', error: { message: text, hint: String(detail.hint || '') }, elapsedMs: body.elapsedMs || job.elapsedMs || 0 },
+                error: text,
+                errorRetryable: true,
+                pollFails: 0,
+              })
+              return
+            }
+            store.patch(key, {
+              job: {
+                ...job,
+                state: body.state === 'running' ? 'running' : 'queued',
+                progress: typeof body.progress === 'number' ? body.progress : job.progress || 0,
+                elapsedMs: typeof body.elapsedMs === 'number' ? body.elapsedMs : job.elapsedMs || 0,
+              },
+              pollFails: 0,
+            })
+            timers.set(key, setTimeout(tick, POLL_MS))
+          } catch (err) {
+            const prev = store.ensure(key)
+            const fails = (prev.pollFails || 0) + 1
+            if (fails >= POLL_MAX_FAILS) {
+              timers.delete(key)
+              store.patch(key, {
+                job: null,
+                pollFails: fails,
+                error: '查询任务状态失败：' + messageOf(err) + '（任务可能还在跑，可以重试或稍后在画布里看）',
+                errorRetryable: true,
+              })
+              return
+            }
+            store.patch(key, { pollFails: fails })
+            timers.set(key, setTimeout(tick, POLL_MS))
+          }
+        }
+        timers.set(key, setTimeout(tick, POLL_MS))
+      }
+
+      async function submitPaint(key, options) {
+        const state = store.ensure(key)
+        const opts = options || {}
+        if (state.submitting || (state.job && (state.job.state === 'queued' || state.job.state === 'running'))) return
+        const prompt = asTrimmed(opts.prompt || state.positive || draftOf(key).text)
+        if (!prompt) {
+          store.patch(key, { error: '提示词为空：先在输入框或下方提示词框写下你想画什么', errorRetryable: false })
+          return
+        }
+        const provider = state.providerId
+        const model = state.modelId
+        if (!provider || !model) {
+          store.patch(key, { error: '还没选好生图模型：先读一次配置，或在下拉里选一个模型', errorRetryable: true })
+          return
+        }
+        const providerInfo = findProvider(state.config, provider)
+        if (providerInfo && !providerInfo.available) {
+          store.patch(key, {
+            error: '提供商「' + providerInfo.label + '」没有配置密钥' + (providerInfo.keyEnv ? '（' + providerInfo.keyEnv + '）' : '') + '，生成已禁用',
+            errorRetryable: false,
+          })
+          return
+        }
+        const ratio = typeof opts.ratio === 'string' && opts.ratio ? opts.ratio : effectiveRatio(state)
+        if (!ratio) {
+          store.patch(key, { error: '自定义尺寸格式不对：写成 1024x1024 这样', errorRetryable: false })
+          return
+        }
+        const quality = effectiveQuality(state, opts.quality)
+        const negative = typeof opts.negative === 'string' ? opts.negative : state.negative
+        const baseBody = {
+          prompt,
+          negativePrompt: negative || undefined,
+          aspectRatio: ratio,
+          quality,
+          engine: 'api',
+          provider,
+          model,
+        }
+        store.patch(key, {
+          submitting: true,
+          error: '',
+          errorRetryable: false,
+          optimizeNote: '',
+          lastRequest: { prompt, negative: negative || '', ratio, quality, provider, model, source: opts.source || '' },
+        })
+        try {
+          let body = baseBody
+          if (opts.source) body = Object.assign({}, baseBody, { source: opts.source })
+          let res = await fetch(API + '/paint', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(body),
+          })
+          // 后端不认 source 时（纯文生图的实现）退回一次不带 source 的请求，而不是直接把失败甩给用户
+          if (res.status === 400 && body.source) {
+            body = baseBody
+            res = await fetch(API + '/paint', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify(body),
+            })
+          }
+          const data = await readJson(res)
+          if (res.status === 409) {
+            store.patch(key, { submitting: false, error: '已有一个任务在跑：等当前这张回来再点生成', errorRetryable: true })
+            return
+          }
+          if (res.status === 503) {
+            store.patch(key, {
+              submitting: false,
+              error: errorTextOf(data, res) + '：这个提供商没有可用的密钥',
+              errorRetryable: false,
+            })
+            return
+          }
+          if (!res.ok || !data || !data.id) throw new Error(errorTextOf(data, res))
+          store.patch(key, {
+            submitting: false,
+            error: '',
+            errorRetryable: false,
+            job: { id: String(data.id), state: String(data.state || 'queued'), progress: 0, elapsedMs: 0, error: null },
+          })
+          pollJob(key)
+        } catch (err) {
+          store.patch(key, {
+            submitting: false,
+            error: '生成请求失败：' + messageOf(err),
+            errorRetryable: true,
+          })
+        }
+      }
+
+      // ── 动作集合：pill 与卡片共用 ─────────────────────────────────────────────
+      const actions = {
+        toggle(key) {
+          const state = store.ensure(key)
+          const enabled = !state.enabled
+          store.patch(key, { enabled, drawer: enabled, error: enabled ? state.error : '', canvasNote: '' })
+          if (!enabled) return
+          if (!state.config && !state.loadingConfig) loadConfig(key)
+          const draft = draftOf(key)
+          if (draft.text) {
+            store.patch(key, { positive: draft.text })
+            optimizePrompt(key)
+          }
+        },
+        close(key) {
+          store.patch(key, { enabled: false, drawer: false, error: '', canvasNote: '' })
+        },
+        reloadConfig(key) {
+          loadConfig(key)
+        },
+        optimize(key) {
+          optimizePrompt(key)
+        },
+        syncDraft(key) {
+          const draft = draftOf(key)
+          if (!draft.text) {
+            store.patch(key, { optimizeNote: '输入框里没有文字可读入' })
+            return
+          }
+          store.patch(key, { positive: draft.text, optimizeNote: '已读入输入框文本' })
+        },
+        setField(key, field, value) {
+          store.patch(key, { [field]: value })
+          if (field === 'ratio' || field === 'quality' || field === 'customSize' || field === 'providerId' || field === 'modelId') {
+            writePrefs({ [field]: value })
+          }
+        },
+        selectModel(key, providerId, modelId) {
+          const state = store.ensure(key)
+          const model = findModel(state.config, providerId, modelId)
+          const patch = { providerId, modelId }
+          if (state.quality === '8k' && model && model.supports8k === false) patch.quality = '4k'
+          store.patch(key, patch)
+          writePrefs({ providerId, modelId, quality: patch.quality || state.quality })
+        },
+        generate(key) {
+          const state = store.ensure(key)
+          submitPaint(key, {
+            prompt: state.positive || draftOf(key).text,
+            negative: state.negative,
+          })
+        },
+        rework(key, promptText, file) {
+          submitPaint(key, { prompt: promptText, source: file })
+        },
+        retry(key) {
+          const state = store.ensure(key)
+          const last = state.lastRequest
+          if (!last) {
+            actions.generate(key)
+            return
+          }
+          submitPaint(key, {
+            prompt: last.prompt,
+            negative: last.negative,
+            ratio: last.ratio,
+            quality: last.quality,
+            source: last.source,
+          })
+        },
+        openInCanvas(key, file) {
+          const layout = serviceOf('layout')
+          let opened = false
+          try {
+            if (layout && typeof layout.selectPanel === 'function') {
+              layout.selectPanel(PANEL_ID)
+              opened = true
+            }
+          } catch {
+            opened = false
+          }
+          if (!opened) {
+            try {
+              window.open(API + '/file/' + encodeURIComponent(file), '_blank', 'noopener')
+            } catch {
+              /* 弹窗被拦：下面的 note 会说明 */
+            }
+          }
+          store.patch(key, {
+            canvasNote: opened ? '已在侧栏画布中切换过去，最新的图会在刷新后出现在画布上' : '宿主没有暴露画布服务，改成新标签页打开了原图',
+          })
+        },
+      }
+
+      // ── 样式（只读宿主 token）──────────────────────────────────────────────────
+      const CSS = `
+  .tlcx-wrap{display:inline-flex;align-items:center;gap:6px;position:relative}
+  .tlcx-pill{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 8px;border-radius:999px;border:1px solid var(--dsw-alias-border-l1);background:transparent;color:var(--dsw-alias-label-secondary);font:12px/1 system-ui,-apple-system,"Segoe UI",sans-serif;cursor:pointer;white-space:nowrap}
+  .tlcx-pill:hover{color:var(--dsw-alias-label-primary);border-color:var(--dsw-alias-border-l2)}
+  .tlcx-pill:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
+  .tlcx-pill.is-on{color:var(--dsw-alias-brand-primary);border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 45%,var(--dsw-alias-border-l1));background:color-mix(in srgb,var(--dsw-alias-brand-primary) 12%,transparent)}
+  .tlcx-dot{width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-state-idle-primary);flex:none}
+  .tlcx-pill.is-on .tlcx-dot{background:var(--dsw-alias-brand-primary)}
+  .tlcx-pill.is-busy .tlcx-dot{background:var(--dsw-alias-state-warn-primary);animation:tlcx-pulse 1.1s ease-in-out infinite}
+  .tlcx-pill.is-error .tlcx-dot{background:var(--dsw-alias-state-error-primary)}
+  @keyframes tlcx-pulse{0%,100%{opacity:1}50%{opacity:.35}}
+  .tlcx-card{display:flex;flex-direction:column;gap:10px;margin:0 auto 10px;width:100%;max-width:820px;padding:10px 12px;border-radius:12px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:12px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;box-sizing:border-box}
+  .tlcx-head{display:flex;align-items:center;gap:8px}
+  .tlcx-title{display:flex;align-items:center;gap:6px;font-weight:600;color:var(--dsw-alias-label-primary)}
+  .tlcx-spacer{flex:1}
+  .tlcx-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}
+  .tlcx-field{display:flex;flex-direction:column;gap:4px;min-width:0}
+  .tlcx-label{font-size:11px;color:var(--dsw-alias-label-secondary)}
+  .tlcx-input,.tlcx-select,.tlcx-area{width:100%;box-sizing:border-box;border-radius:8px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font:12px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;padding:6px 8px}
+  .tlcx-area{resize:vertical;min-height:62px}
+  .tlcx-input:focus,.tlcx-select:focus,.tlcx-area:focus{outline:none;border-color:var(--dsw-alias-brand-primary)}
+  .tlcx-input:disabled,.tlcx-select:disabled,.tlcx-area:disabled{opacity:.6}
+  .tlcx-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .tlcx-btn{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font:12px/1 system-ui,-apple-system,"Segoe UI",sans-serif;cursor:pointer;text-decoration:none}
+  .tlcx-btn:hover:not(:disabled){border-color:var(--dsw-alias-border-l2)}
+  .tlcx-btn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
+  .tlcx-btn:disabled{opacity:.5;cursor:not-allowed}
+  .tlcx-btn-primary{border-color:var(--dsw-alias-brand-primary);background:var(--dsw-alias-brand-primary);color:#fff}
+  .tlcx-btn-primary:hover:not(:disabled){border-color:var(--dsw-alias-brand-primary)}
+  .tlcx-hint{font-size:11px;color:var(--dsw-alias-label-secondary)}
+  .tlcx-error{color:var(--dsw-alias-state-error-primary)}
+  .tlcx-view{position:relative;display:flex;justify-content:center;border-radius:10px;overflow:hidden;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2)}
+  .tlcx-image{display:block;max-width:100%;max-height:420px;object-fit:contain}
+  .tlcx-meta{display:flex;gap:10px;flex-wrap:wrap;font-size:11px;color:var(--dsw-alias-label-secondary)}
+  .tlcx-meta b{font-weight:600;color:var(--dsw-alias-label-primary)}
+  .tlcx-thumbs{display:flex;gap:6px;flex-wrap:wrap}
+  .tlcx-thumb{width:48px;height:48px;padding:0;border-radius:8px;overflow:hidden;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2);cursor:pointer}
+  .tlcx-thumb.is-active{border-color:var(--dsw-alias-brand-primary);box-shadow:0 0 0 1px var(--dsw-alias-brand-primary)}
+  .tlcx-thumb img{width:100%;height:100%;object-fit:cover;display:block}
+  .tlcx-progress{position:relative;height:3px;border-radius:999px;background:color-mix(in srgb,var(--dsw-alias-brand-primary) 18%,transparent);overflow:hidden}
+  .tlcx-progress span{position:absolute;inset:0 auto 0 0;background:var(--dsw-alias-brand-primary);transition:width .25s linear}
+  .tlcx-spin{animation:tlcx-spin 1s linear infinite}
+  @keyframes tlcx-spin{from{transform:rotate(0)}to{transform:rotate(360deg)}}
+  .tlcx-panel-line{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+  `
+
+      function ensureStyle() {
+        if (typeof document === 'undefined') return
+        let el = document.getElementById(STYLE_ID)
+        if (!el) {
+          el = document.createElement('style')
+          el.id = STYLE_ID
+          document.head.appendChild(el)
+        }
+        if (el.textContent !== CSS) el.textContent = CSS
+      }
+
+      // ── React 侧：按 sessionId 订阅 store ─────────────────────────────────────
+      function useSession(key) {
+        const [state, setState] = useState(() => store.ensure(key))
+        useEffect(() => {
+          setState(store.ensure(key))
+          const off = store.subscribe(key, setState)
+          return off
+        }, [key])
+        return state
+      }
+
+      // ── pill（conversation.composer.dock）──────────────────────────────────────
+      function ImageGenPill(props) {
+        const key = props && props.sessionId ? String(props.sessionId) : 'anon'
+        const state = useSession(key)
+        const busy = state.submitting || (state.job && (state.job.state === 'queued' || state.job.state === 'running'))
+        const failed = Boolean(state.error)
+        const className =
+          'tlcx-pill' + (state.enabled ? ' is-on' : '') + (busy ? ' is-busy' : '') + (!busy && failed && state.enabled ? ' is-error' : '')
+        const label = busy ? '生图中' : state.enabled ? '生图 · 开' : '生图'
+        return h(
+          'span',
+          { className: 'tlcx-wrap' },
+          h(
+            'button',
+            {
+              type: 'button',
+              className,
+              role: 'switch',
+              'aria-checked': state.enabled,
+              'aria-label': '生图开关',
+              title: state.enabled ? '关闭生图：收起提示词与尺寸设置' : '开启生图：优化输入框里的提示词并准备出图',
+              onClick: () => actions.toggle(key),
+            },
+            h('span', { className: 'tlcx-dot', 'aria-hidden': 'true' }),
+            ICONS.image(13),
+            h('span', null, label),
+          ),
+        )
+      }
+
+      // ── 结果卡片 + 设置面板（conversation.input.dock）─────────────────────────
+      function ImageGenDock(props) {
+        const key = props && props.sessionId ? String(props.sessionId) : 'anon'
+        const state = useSession(key)
+        const [rework, setRework] = useState('')
+
+        // 打开即拉配置；配置里没有可用提供商时不再反复重试
+        useEffect(() => {
+          if (!state.enabled) return
+          if (state.config || state.loadingConfig || state.configError) return
+          loadConfig(key)
+        }, [state.enabled, state.config, state.loadingConfig, state.configError, key])
+
+        // 组件卸载时别把轮询计时器留在后台
+        useEffect(() => () => stopPolling(key), [key])
+
+        if (!state.enabled) return null
+
+        const config = state.config
+        const provider = findProvider(config, state.providerId)
+        const model = findModel(config, state.providerId, state.modelId)
+        const noKey = Boolean(provider && !provider.available)
+        const noConfig = !config && !state.loadingConfig
+        const ratio = effectiveRatio(state)
+        const ratioInvalid = state.ratio === CUSTOM_RATIO && !ratio
+        const quality = effectiveQuality(state)
+        const downgraded8k = state.quality === '8k' && quality !== '8k'
+        const job = state.job
+        const running = Boolean(state.submitting || (job && (job.state === 'queued' || job.state === 'running')))
+        const results = state.results || []
+        const activeIndex = Math.min(state.activeIndex || 0, Math.max(results.length - 1, 0))
+        const active = results[activeIndex] || null
+        const qualityOptions = (config ? config.qualities : DEFAULT_QUALITIES).filter((q) => !q.apiOnly || q.key === '8k')
+        const ratioOptions = (config ? config.ratios : DEFAULT_RATIOS).concat([{ key: CUSTOM_RATIO, label: '自定义 WxH' }])
+
+        const header = h(
+          'div',
+          { className: 'tlcx-head', key: 'head' },
+          h('span', { className: 'tlcx-title' }, ICONS.spark(14), h('span', null, '生图')),
+          h('span', { className: 'tlcx-hint' }, running ? '正在出图…' : model ? model.label : '未选择模型'),
+          h('span', { className: 'tlcx-spacer' }),
+          h(
+            'button',
+            { type: 'button', className: 'tlcx-btn', onClick: () => actions.close(key), title: '关闭生图，恢复原来的输入框' },
+            ICONS.close(13),
+            h('span', null, '关闭'),
+          ),
+        )
+
+        // 提示词两栏：正向（多行）+ 反向（单行）
+        const promptBlock = h(
+          'div',
+          { className: 'tlcx-field', key: 'prompt' },
+          h(
+            'div',
+            { className: 'tlcx-panel-line' },
+            h('span', { className: 'tlcx-label' }, '正向提示词'),
+            h(
+              'button',
+              { type: 'button', className: 'tlcx-btn', onClick: () => actions.syncDraft(key), title: '把输入框里的文字读进这里' },
+              ICONS.sync(12),
+              h('span', null, '读入输入框'),
+            ),
+            h(
+              'button',
+              { type: 'button', className: 'tlcx-btn', onClick: () => actions.optimize(key), disabled: state.optimize === 'running' },
+              h('span', { className: state.optimize === 'running' ? 'tlcx-spin' : undefined }, ICONS.spark(12)),
+              h('span', null, state.optimize === 'running' ? '优化中' : '优化'),
+            ),
+          ),
+          h('textarea', {
+            className: 'tlcx-area',
+            value: state.positive,
+            placeholder: '在这里写下想画什么；开启开关时也会自动带入输入框里的文字',
+            spellCheck: false,
+            onChange: (e) => actions.setField(key, 'positive', e.target.value),
+          }),
+        )
+
+        const negativeBlock = h(
+          'div',
+          { className: 'tlcx-field', key: 'negative' },
+          h('span', { className: 'tlcx-label' }, '反向提示词'),
+          h('input', {
+            className: 'tlcx-input',
+            value: state.negative,
+            placeholder: '不想出现的东西（可留空）',
+            spellCheck: false,
+            onChange: (e) => actions.setField(key, 'negative', e.target.value),
+          }),
+        )
+
+        const ratioBlock = h(
+          'div',
+          { className: 'tlcx-field', key: 'ratio' },
+          h('span', { className: 'tlcx-label' }, '尺寸 / 比例'),
+          h(
+            'select',
+            {
+              className: 'tlcx-select',
+              value: state.ratio,
+              onChange: (e) => actions.setField(key, 'ratio', e.target.value),
+            },
+            ratioOptions.map((r) => h('option', { key: r.key, value: r.key }, r.key === CUSTOM_RATIO ? r.label : r.label + '（' + r.key + '）')),
+          ),
+          state.ratio === CUSTOM_RATIO
+            ? h('input', {
+                className: 'tlcx-input',
+                value: state.customSize,
+                placeholder: '例如 1024x1536',
+                spellCheck: false,
+                onChange: (e) => actions.setField(key, 'customSize', e.target.value),
+              })
+            : null,
+          ratioInvalid ? h('span', { className: 'tlcx-hint tlcx-error' }, '写成 1024x1024 这样') : null,
+          state.ratio === CUSTOM_RATIO && ratio ? h('span', { className: 'tlcx-hint' }, '折算比例 ' + ratio) : null,
+        )
+
+        const qualityBlock = h(
+          'div',
+          { className: 'tlcx-field', key: 'quality' },
+          h('span', { className: 'tlcx-label' }, '清晰度'),
+          h(
+            'select',
+            {
+              className: 'tlcx-select',
+              value: state.quality,
+              onChange: (e) => actions.setField(key, 'quality', e.target.value),
+            },
+            qualityOptions.map((q) => h('option', { key: q.key, value: q.key }, q.label)),
+          ),
+          downgraded8k ? h('span', { className: 'tlcx-hint' }, '当前模型不支持 8K，按 4K 出图') : null,
+          model && model.capText ? h('span', { className: 'tlcx-hint' }, model.capText) : null,
+        )
+
+        const modelBlock = h(
+          'div',
+          { className: 'tlcx-field', key: 'model', style: { gridColumn: '1 / -1' } },
+          h('span', { className: 'tlcx-label' }, '生图模型'),
+          h(
+            'select',
+            {
+              className: 'tlcx-select',
+              value: state.providerId + '\u0000' + state.modelId,
+              onChange: (e) => {
+                const parts = String(e.target.value).split('\u0000')
+                actions.selectModel(key, parts[0] || '', parts[1] || '')
+              },
+            },
+            (config ? config.providers : []).map((p) =>
+              h(
+                'optgroup',
+                { key: p.id, label: p.label + (p.available ? '' : '（未配置密钥）') },
+                p.models.map((m) =>
+                  h(
+                    'option',
+                    { key: p.id + '|' + m.id, value: p.id + '\u0000' + m.id, disabled: !p.available },
+                    m.label + (m.capText ? ' · ' + m.capText : ''),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          noConfig ? h('span', { className: 'tlcx-hint' }, state.loadingConfig ? '正在读取配置…' : '还没读到配置') : null,
+        )
+
+        const actionRow = h(
+          'div',
+          { className: 'tlcx-row', key: 'actions' },
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'tlcx-btn tlcx-btn-primary',
+              disabled: running || noKey || noConfig || ratioInvalid,
+              onClick: () => actions.generate(key),
+              title: noKey ? '该提供商没有配置密钥' : '按当前提示词与尺寸出图',
+            },
+            h('span', { className: running ? 'tlcx-spin' : undefined }, ICONS.spark(13)),
+            h('span', null, running ? '生成中' : '生成'),
+          ),
+          h(
+            'button',
+            { type: 'button', className: 'tlcx-btn', onClick: () => actions.reloadConfig(key), disabled: state.loadingConfig },
+            ICONS.retry(13),
+            h('span', null, '刷新配置'),
+          ),
+          state.optimizeNote ? h('span', { className: 'tlcx-hint' }, state.optimizeNote) : null,
+        )
+
+        const hints = []
+        if (state.loadingConfig) hints.push(h('span', { className: 'tlcx-hint', key: 'loading' }, '正在读取生图配置…'))
+        if (state.configError)
+          hints.push(
+            h(
+              'span',
+              { className: 'tlcx-hint tlcx-error', key: 'cfgerr' },
+              state.configError,
+              ' ',
+              h('button', { type: 'button', className: 'tlcx-btn', onClick: () => actions.reloadConfig(key) }, ICONS.retry(12), h('span', null, '重试')),
+            ),
+          )
+        if (noKey)
+          hints.push(
+            h(
+              'span',
+              { className: 'tlcx-hint tlcx-error', key: 'nokey' },
+              '提供商「' + provider.label + '」没有配置密钥' + (provider.keyEnv ? '（' + provider.keyEnv + '）' : '') + '，生成按钮已禁用',
+            ),
+          )
+        if (config && !config.providers.some((p) => p.available) && !noKey)
+          hints.push(h('span', { className: 'tlcx-hint tlcx-error', key: 'noany' }, '所有 API 提供商都没有密钥，先去设置里填一个再回来'))
+
+        const progressCard = running
+          ? h(
+              'div',
+              { className: 'tlcx-field', key: 'progress' },
+              h('div', { className: 'tlcx-progress' }, h('span', { style: { width: Math.max(4, Math.min(100, job && job.progress ? job.progress : 8)) + '%' } })),
+              h(
+                'span',
+                { className: 'tlcx-hint' },
+                (job && job.state === 'queued' ? '排队中' : '生成中') +
+                  (job && job.elapsedMs ? ' · 已用 ' + formatSeconds(job.elapsedMs) : '') +
+                  (job && job.progress ? ' · ' + Math.round(job.progress) + '%' : ''),
+              ),
+            )
+          : null
+
+        const errorCard = state.error
+          ? h(
+              'div',
+              { className: 'tlcx-row', key: 'error' },
+              h('span', { className: 'tlcx-hint tlcx-error' }, state.error),
+              state.errorRetryable ? h('button', { type: 'button', className: 'tlcx-btn', onClick: () => actions.retry(key) }, ICONS.retry(12), h('span', null, '重试')) : null,
+            )
+          : null
+
+        const resultCard = active
+          ? h(
+              'div',
+              { key: 'result', style: { display: 'flex', flexDirection: 'column', gap: '8px' } },
+              h(
+                'div',
+                { className: 'tlcx-view' },
+                h('img', {
+                  className: 'tlcx-image',
+                  src: active.url,
+                  alt: '生图结果',
+                  loading: 'lazy',
+                }),
+              ),
+              h(
+                'div',
+                { className: 'tlcx-meta' },
+                active.width && active.height ? h('span', null, '尺寸 ', h('b', null, active.width + '×' + active.height)) : null,
+                active.model ? h('span', null, '模型 ', h('b', null, active.model)) : null,
+                active.ratio ? h('span', null, '比例 ', h('b', null, active.ratio)) : null,
+                active.elapsedMs ? h('span', null, '耗时 ', h('b', null, formatSeconds(active.elapsedMs))) : null,
+                active.file ? h('span', null, '文件 ', h('b', null, active.file)) : null,
+              ),
+              active.prompt ? h('span', { className: 'tlcx-hint' }, active.prompt) : null,
+              h(
+                'div',
+                { className: 'tlcx-row' },
+                h(
+                  'a',
+                  {
+                    className: 'tlcx-btn',
+                    href: API + '/file/' + encodeURIComponent(active.file) + '?download=1',
+                    download: active.file,
+                    title: '下载原图',
+                  },
+                  ICONS.download(13),
+                  h('span', null, '下载'),
+                ),
+                h(
+                  'button',
+                  { type: 'button', className: 'tlcx-btn', onClick: () => actions.openInCanvas(key, active.file), title: '在侧栏画布里打开这张图' },
+                  ICONS.grid(13),
+                  h('span', null, '在画布中打开'),
+                ),
+                state.canvasNote ? h('span', { className: 'tlcx-hint' }, state.canvasNote) : null,
+              ),
+              h(
+                'div',
+                { className: 'tlcx-row' },
+                h('input', {
+                  className: 'tlcx-input',
+                  style: { flex: '1 1 220px', width: 'auto' },
+                  value: rework,
+                  placeholder: '继续修改：写下这次要怎么改（例如「把背景换成雨夜的霓虹街道」）',
+                  spellCheck: false,
+                  onChange: (e) => setRework(e.target.value),
+                  onKeyDown: (e) => {
+                    if (e.key === 'Enter' && !e.nativeEvent.isComposing && rework.trim()) {
+                      actions.rework(key, rework.trim(), active.file)
+                    }
+                  },
+                }),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'tlcx-btn',
+                    disabled: running || !rework.trim(),
+                    onClick: () => actions.rework(key, rework.trim(), active.file),
+                  },
+                  ICONS.spark(13),
+                  h('span', null, '继续修改'),
+                ),
+              ),
+              results.length > 1
+                ? h(
+                    'div',
+                    { className: 'tlcx-thumbs' },
+                    results.map((item, index) =>
+                      h(
+                        'button',
+                        {
+                          key: item.file + '#' + index,
+                          type: 'button',
+                          className: 'tlcx-thumb' + (index === activeIndex ? ' is-active' : ''),
+                          onClick: () => actions.setField(key, 'activeIndex', index),
+                          title: item.file,
+                        },
+                        h('img', { src: item.url, alt: '', loading: 'lazy' }),
+                      ),
+                    ),
+                  )
+                : null,
+            )
+          : null
+
+        return h(
+          'div',
+          { className: 'tlcx-card', 'data-tlcx': 'imagegen' },
+          header,
+          h('div', { className: 'tlcx-grid' }, ratioBlock, qualityBlock, modelBlock),
+          promptBlock,
+          negativeBlock,
+          hints,
+          actionRow,
+          progressCard,
+          errorCard,
+          resultCard,
+        )
+      }
+
+      if (!ctx || !ctx.slots || typeof ctx.slots.inject !== 'function') return
+      ctx.slots.inject('conversation.composer.dock', () =>
+        ctx.slots.register(
+          {
+            name: 'conversation.composer.dock',
+            id: 'tlcomfyui-imagegen',
+            order: -10,
+            inject: (sessionId) => ({ sessionId }),
+          },
+          ImageGenPill,
+        ),
+      )
+      ctx.slots.inject('conversation.input.dock', () =>
+        ctx.slots.register(
+          {
+            name: 'conversation.input.dock',
+            id: 'tlcomfyui-imagegen-card',
+            order: 120,
+            inject: (sessionId) => ({ sessionId }),
+          },
+          ImageGenDock,
+        ),
+      )
+    }
+
     return {
       inject: ['slots'],
       apply(ctx) {
@@ -3846,6 +5208,9 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
         const off = ctx.effect(() => () => {
           if (style.created && style.el.parentNode) style.el.parentNode.removeChild(style.el)
         })
+
+        // 会话内的生图开关与结果卡（composer 两个 slot）
+        mountComposer(ctx)
 
         // 侧栏入口：id 必须与 main 的 key 一致，侧栏才地址得到这块面板
         ctx.slots.inject('sidebar.panellist', () =>

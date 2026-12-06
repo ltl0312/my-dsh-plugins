@@ -106,6 +106,8 @@ export interface PluginConfig {
   apiKeyEnv?: string
   /** 明文密钥（通常留空，交给环境变量 / 凭据文件） */
   apiKey?: string
+  /** 凭据文件路径（留空 = ~/.dsh/.credentials.yaml）；一般不用改 */
+  credentialsFile?: string
   /** 生图模型清单（逗号分隔） */
   apiModels?: string
   /** 面板默认选中的生图模型 */
@@ -181,6 +183,7 @@ export const Config: Schema<PluginConfig> = Schema.object({
     .default('GPT_IMAGE_API_KEY')
     .description('密钥的环境变量名；环境变量缺失时会再读 ~/.dsh/.credentials.yaml 里的同名键'),
   apiKey: Schema.string().default('').description('明文密钥（通常留空，交给环境变量 / 凭据文件）'),
+  credentialsFile: Schema.string().default('').description('凭据文件路径。留空 = ~/.dsh/.credentials.yaml'),
   apiModels: Schema.string()
     .default('gpt-image-2.6-flare,gpt-image-2.5-flare,gpt-image-2.5,gpt-image-2.6-sunburst,gpt-image-2.5-sunburst,gpt-image-2')
     .description('生图模型清单（逗号分隔，面板下拉按此顺序展示）'),

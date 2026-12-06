@@ -33,6 +33,7 @@ import {
 import type { ComfyState } from './comfyui-process.js'
 import { optimizePrompt, type LlmLike } from './optimize.js'
 import { capTextFor, discoverProviders, looksLikeImageModel, pickImageModels, readCaps, recordCap } from './providers.js'
+import type { ProviderEntry } from './providers.js'
 import { runPaint } from './pipeline.js'
 import { watchProgress, type ProgressSnapshot } from './progress.js'
 import { ComfyError, type PaintArgs, type ResolvedConfig } from './types.js'
@@ -105,6 +106,8 @@ export interface CanvasDeps {
   llm?: () => LlmLike | undefined
   /** 优化用的路由覆盖（配置里留空则自动取第一个 provider 的第一个模型） */
   llmRoute?: () => { provider?: string; model?: string }
+  /** 生图提供商清单（测试注入桩用；缺省读 profile 的 cordis.patch.yml） */
+  providers?: () => ProviderEntry[]
   /** 单次优化的超时（毫秒），默认 60s */
   optimizeTimeoutMs?: number
 }
@@ -314,8 +317,9 @@ function describe(error: unknown): { code: string; message: string; detail?: str
 export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps): () => void {
   // ---- 提供商发现（缓存 10 分钟；读 profile 的 cordis.patch.yml，只读不写） ----
   let providerCacheAt = 0
-  let providerCacheList = discoverProviders()
+  let providerCacheList = deps.providers ? deps.providers() : discoverProviders()
   const listProviders = () => {
+    if (deps.providers) return deps.providers()
     if (Date.now() - providerCacheAt > 10 * 60 * 1000) {
       providerCacheList = discoverProviders()
       providerCacheAt = Date.now()
@@ -514,7 +518,7 @@ export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps)
       }
     }
     const baseUrl = (provider?.baseUrl || config.apiBaseUrl).replace(/\/+$/, '')
-    const key = resolveApiKey({ explicit: config.apiKey, envName: provider?.keyEnv || config.apiKeyEnv })
+    const key = resolveApiKey({ explicit: config.apiKey, envName: provider?.keyEnv || config.apiKeyEnv, ...(config.credentialsFile ? { credentialsFile: config.credentialsFile } : {}) })
     if (!key.key) {
       return {
         status: 503,
@@ -942,7 +946,7 @@ export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps)
     if (!source) return { status: 400, body: { error: '缺少瓦片图像' } }
     if (!prompt) return { status: 400, body: { error: '缺少提示词（重绘需要知道画的是什么）' } }
 
-    const key = resolveApiKey({ explicit: config.apiKey, envName: config.apiKeyEnv })
+    const key = resolveApiKey({ explicit: config.apiKey, envName: config.apiKeyEnv, ...(config.credentialsFile ? { credentialsFile: config.credentialsFile } : {}) })
     if (!key.key) {
       return { status: 503, body: { error: '没有可用的 API Key', hint: `在 ${config.apiKeyEnv} 或插件配置 apiKey 里放一个能访问 ${config.apiBaseUrl} 的密钥` } }
     }
@@ -991,6 +995,150 @@ export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps)
       return { status: 500, body: { error: (error as Error).message } }
     } finally {
       editRunning = false
+    }
+  }
+
+  /**
+   * 图生图 / 按提示词改图：源图 + 一句话要求 → 一次性改图并落盘成画廊里的正片。
+   *
+   * 与 /api-edit 的分工：那条给前端拼瓦片用、只回 dataURL 不落盘；这条返回 file，
+   * 让会话侧和画布侧都能直接把它当成「一张新图」继续用。
+   * 源图两种给法：source = 画廊里的文件名（画布上有过的图），或 image = dataURL（手头刚拍的/拖进来的）。
+   */
+  let img2imgRunning = false
+  const startImg2Img = async (
+    raw: unknown,
+  ): Promise<{ status: number; body: { error?: string; hint?: string; message?: string } & Record<string, unknown> }> => {
+    if (img2imgRunning) return { status: 409, body: { error: '上一张改图还没回来，稍等' } }
+    const payload = (raw ?? {}) as Record<string, unknown>
+    const prompt = typeof payload.prompt === 'string' ? payload.prompt.trim() : ''
+    if (!prompt) return { status: 400, body: { error: '缺少提示词：要改成什么样得说一句' } }
+
+    const config = deps.config()
+    const providerId =
+      typeof payload.provider === 'string' && payload.provider.trim() ? payload.provider.trim() : 'gpt-image'
+    const provider = listProviders().find((entry) => entry.id === providerId)
+    if (!provider && providerId !== 'gpt-image') {
+      return {
+        status: 400,
+        body: { error: `未知的生图提供商：${providerId}`, providers: listProviders().map((entry) => entry.id) },
+      }
+    }
+    const baseUrl = (provider?.baseUrl || config.apiBaseUrl).replace(/\/+$/, '')
+    const key = resolveApiKey({ explicit: config.apiKey, envName: provider?.keyEnv || config.apiKeyEnv })
+    if (!key.key) {
+      return {
+        status: 503,
+        body: {
+          error: '未配置生图密钥',
+          hint: `在环境变量或 ~/.dsh/.credentials.yaml 里提供 ${key.envName}，或在插件设置里填 apiKey`,
+        },
+      }
+    }
+    const models = providerModels(providerId)
+    const requested = typeof payload.model === 'string' && payload.model.trim() ? payload.model.trim() : config.defaultApiModel
+    if (models.length > 0 && !models.includes(requested)) {
+      return { status: 400, body: { error: `未知的生图模型：${requested}`, models } }
+    }
+    const model = requested || models[0]
+    if (!model) return { status: 400, body: { error: '配置里没有可用的生图模型' } }
+
+    // 源图：先看 filename，再看 dataURL。
+    let bytes: Buffer | null = null
+    let sourceLabel = ''
+    const sourceFile = typeof payload.source === 'string' ? payload.source.trim() : ''
+    if (sourceFile) {
+      const base = path.basename(sourceFile)
+      if (base !== sourceFile || !IMAGE_EXT.test(base)) {
+        return { status: 400, body: { error: 'source 只接受输出目录里的图片文件名' } }
+      }
+      try {
+        bytes = await readFile(path.join(config.outputDir, base))
+        sourceLabel = base
+      } catch {
+        return { status: 404, body: { error: `找不到源图：${base}` } }
+      }
+    } else if (typeof payload.image === 'string' && payload.image) {
+      const dataUrl = payload.image
+      const base64 = dataUrl.includes(',') ? dataUrl.slice(dataUrl.indexOf(',') + 1) : dataUrl
+      try {
+        bytes = Buffer.from(base64, 'base64')
+      } catch {
+        return { status: 400, body: { error: '源图不是合法的 base64' } }
+      }
+      sourceLabel = 'inline'
+    }
+    if (!bytes || bytes.length < 8) return { status: 400, body: { error: '缺少源图（source 文件名或 image dataURL）' } }
+    if (bytes.length > 40 * 1024 * 1024) return { status: 413, body: { error: '源图超过 40MB，先缩小再发' } }
+
+    const ratio =
+      typeof payload.aspectRatio === 'string' && payload.aspectRatio.trim() ? payload.aspectRatio.trim() : config.defaultAspectRatio
+    const quality =
+      typeof payload.quality === 'string' && payload.quality.trim() ? payload.quality.trim().toLowerCase() : config.defaultQuality
+    const size =
+      typeof payload.size === 'string' && /^\d+x\d+$/.test(payload.size) ? payload.size : sizeForRatio(ratio, quality, model).size
+
+    img2imgRunning = true
+    const startedAt = Date.now()
+    try {
+      const edited = await editViaApi({
+        baseUrl,
+        apiKey: key.key,
+        model,
+        prompt,
+        image: bytes,
+        mimeType: sniffMime(bytes),
+        size,
+        timeoutMs: config.apiTimeoutMs,
+      })
+      const ext = edited.mimeType === 'image/png' ? '.png' : edited.mimeType === 'image/webp' ? '.webp' : '.jpg'
+      const file = `${config.filenamePrefix}_i2i_${stamp()}_${Math.random().toString(36).slice(2, 6)}${ext}`
+      const target = path.join(config.outputDir, file)
+      await writeFile(target, edited.buffer)
+      await writeFile(
+        `${target}.meta.json`,
+        JSON.stringify(
+          {
+            engine: 'img2img',
+            provider: providerId,
+            model: edited.model,
+            prompt,
+            negativePrompt: typeof payload.negativePrompt === 'string' ? payload.negativePrompt : null,
+            source: sourceLabel,
+            size,
+            width: edited.width,
+            height: edited.height,
+            bytes: edited.buffer.length,
+            elapsedMs: Date.now() - startedAt,
+            createdAt: new Date().toISOString(),
+          },
+          null,
+          2,
+        ),
+        'utf8',
+      )
+      recordCap(capsFile(), model, edited.width, edited.height, writeFileSync)
+      deps.log(`[tlcomfyui] 图生图完成 ${file}（${edited.width}×${edited.height} · ${edited.model}）`)
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          file,
+          url: `${CANVAS_ROUTE}/file/${encodeURIComponent(file)}`,
+          width: edited.width,
+          height: edited.height,
+          model: edited.model,
+          elapsedMs: Date.now() - startedAt,
+          source: sourceLabel,
+        },
+      }
+    } catch (error) {
+      if (error instanceof ApiEngineError) {
+        return { status: 502, body: { error: error.message, hint: error.hint } }
+      }
+      return { status: 500, body: { error: (error as Error).message } }
+    } finally {
+      img2imgRunning = false
     }
   }
 
@@ -1132,7 +1280,7 @@ export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps)
             label: 'API 生图',
             provider: 'gpt-image',
             providers: listProviders().map((entry) => {
-              const entryKey = resolveApiKey({ explicit: config.apiKey, envName: entry.keyEnv })
+              const entryKey = resolveApiKey({ explicit: config.apiKey, envName: entry.keyEnv, ...(config.credentialsFile ? { credentialsFile: config.credentialsFile } : {}) })
               const ids = providerModels(entry.id)
               return {
                 id: entry.id,
@@ -1452,6 +1600,25 @@ export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps)
     },
   })
 
+  /** 图生图（POST）：源图 + 提示词 → 改图并落盘 */
+  const disposeImg2Img = webServer.register({
+    kind: 'exact',
+    path: `${CANVAS_ROUTE}/img2img`,
+    handler: async (request, response) => {
+      if (request.method !== 'POST') {
+        writeJson(response, 405, { error: 'method not allowed', allow: 'POST' })
+        return
+      }
+      try {
+        const outcome = await startImg2Img(await readJsonBody(request, 64 * 1024 * 1024))
+        writeJson(response, outcome.status, outcome.body)
+      } catch (error) {
+        const tooLarge = error instanceof Error && error.message === 'body too large'
+        writeJson(response, tooLarge ? 413 : 400, { error: tooLarge ? 'body too large' : 'bad json' })
+      }
+    },
+  })
+
   /** 提示词优化同样走处理器路由（POST） */
   const disposeOptimize = webServer.register({
     kind: 'exact',
@@ -1499,7 +1666,7 @@ export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps)
   })
 
   deps.log(
-    `[tlcomfyui] 画布端点已挂载：${CANVAS_ROUTE}（GET config / gallery / trash / file(+-download) / job / comfyui；POST ${CANVAS_ROUTE}/paint、/mask、/save-image、/delete、/restore、/trash/purge、/optimize、/comfyui/start、/comfyui/stop）`,
+    `[tlcomfyui] 画布端点已挂载：${CANVAS_ROUTE}（GET config / gallery / trash / file(+-download) / job / comfyui；POST ${CANVAS_ROUTE}/paint、/mask、/save-image、/delete、/restore、/trash/purge、/img2img、/optimize、/comfyui/start、/comfyui/stop）`,
   )
 
   return () => {
@@ -1513,6 +1680,7 @@ export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps)
     disposeOptimize()
     disposeSaveImage()
     disposeApiEdit()
+    disposeImg2Img()
     disposeMask()
     disposeDelete()
     disposePaint()

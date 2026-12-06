@@ -88,6 +88,8 @@ export interface ResolvedConfig {
   apiKeyEnv: string
   /** 明文密钥（留空 = 走环境变量 / 凭据文件） */
   apiKey: string
+  /** 凭据文件路径（留空 = ~/.dsh/.credentials.yaml）；测试用它把密钥解析指到空文件 */
+  credentialsFile?: string
   /** 生图模型清单（逗号分隔，面板下拉直接展示） */
   apiModels: string
   /** 面板默认选中的生图模型 */
