@@ -4869,7 +4869,7 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
 
         useEffect(() => {
           if (!state.enabled) return undefined
-          const SEL = '[data-slot="conversation.input.permission"],[data-slot="conversation.input.plan"],[data-slot="conversation.input.request"]'
+          const SEL = '[data-slot="conversation.input.permission"]'
           const hidden = new Set()
           const scopeOf = (node) => {
             let el = node
@@ -4885,14 +4885,10 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
             if (!node) return
             const bar = node.closest('[class*="InputBar"]') || scopeOf(node)
             if (!bar) return
-            bar.querySelectorAll(SEL).forEach((el) => {
-              if (el === node || el.contains(node) || node.contains(el)) return
-              hidden.add(el)
-              if (el.style.display !== 'none') el.style.display = 'none'
-            })
             bar.querySelectorAll('button,[role="button"],[class*="permission"],[class*="mode"],[class*="expert"]').forEach((el) => {
               if (el === node || el.contains(node) || node.contains(el)) return
               if (el.getBoundingClientRect().height > 40) return
+              if (el.querySelector('input,textarea,select')) return
               const text = (el.textContent || '').replace(/\s+/g, '')
               if (!text || LABELS.indexOf(text) < 0) return
               hidden.add(el)
