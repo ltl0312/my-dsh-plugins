@@ -4753,19 +4753,21 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
   .tlcx-wrap{display:inline-flex;align-items:center;gap:6px;position:relative}
   .tlcx-inline{display:inline-flex;align-items:center;gap:6px}
 .tlcx-inline:empty{display:none}
-.tlcx-pick{position:relative;display:inline-flex;align-items:center}
-.tlcx-pick svg{position:absolute;right:1px;pointer-events:none;opacity:.5}
-.tlcx-bare{height:26px;padding:0 15px 0 4px;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary);font:12px/1 system-ui,-apple-system,"Segoe UI",sans-serif;cursor:pointer;appearance:none;-webkit-appearance:none;box-shadow:none}
-.tlcx-bare:hover{color:var(--dsw-alias-label-primary)}
-.tlcx-bare:focus-visible{outline:none;box-shadow:0 0 0 2px var(--dsw-alias-brand-primary)}
-.tlcx-size-input{width:82px;padding:0 6px;background:transparent;border:0;border-bottom:1px solid var(--dsw-alias-border-l1);border-radius:0;color:var(--dsw-alias-label-primary)}
+.tlcx-pick{position:relative;display:inline-flex;align-items:center;gap:3px;height:26px;padding:0 4px;border:0!important;border-radius:6px;background:transparent!important;box-shadow:none!important;color:var(--dsw-alias-label-secondary);font:12px/1 system-ui,-apple-system,"Segoe UI",sans-serif;cursor:pointer;white-space:nowrap}
+.tlcx-pick:hover{color:var(--dsw-alias-label-primary)}
+.tlcx-pick:focus-within{outline:none;box-shadow:0 0 0 2px var(--dsw-alias-brand-primary)!important}
+.tlcx-pick-label{pointer-events:none}
+.tlcx-pick svg{position:static;flex:none;opacity:.55;pointer-events:none}
+.tlcx-pick-input{position:absolute;inset:0;width:100%;height:100%;margin:0;padding:0;border:0!important;background:transparent!important;box-shadow:none!important;color:transparent!important;opacity:0!important;appearance:none!important;-webkit-appearance:none!important;cursor:pointer;font:inherit}
+.tlcx-size-input{width:82px;height:26px;padding:0 6px;border:0!important;border-bottom:1px solid var(--dsw-alias-border-l1)!important;border-radius:0;background:transparent!important;box-shadow:none!important;color:var(--dsw-alias-label-primary);font:12px/1 system-ui,-apple-system,"Segoe UI",sans-serif;outline:none}
+.tlcx-size-input:focus{border-bottom-color:var(--dsw-alias-brand-primary)!important}
 .tlcx-card-slim{gap:6px;padding:8px 10px}
 .tlcx-card-slim .tlcx-image{max-height:280px;object-fit:contain}
 /* 开关打开后：正反向提示词与设置面板全部收起，只留进度与成图 */
-.tlcx-pill{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 9px;border-radius:999px;border:1px solid var(--dsw-alias-border-l1);background:transparent;color:var(--dsw-alias-label-secondary);font:12px/1 system-ui,-apple-system,"Segoe UI",sans-serif;cursor:pointer;white-space:nowrap}
+.tlcx-pill{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 9px;border-radius:999px;border:1px solid var(--dsw-alias-border-l1)!important;background:transparent!important;box-shadow:none!important;color:var(--dsw-alias-label-secondary);font:12px/1 system-ui,-apple-system,"Segoe UI",sans-serif;cursor:pointer;white-space:nowrap}
   .tlcx-pill:hover{color:var(--dsw-alias-label-primary);border-color:var(--dsw-alias-border-l2)}
   .tlcx-pill:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
-  .tlcx-pill.is-on{color:var(--dsw-alias-brand-primary);border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 45%,var(--dsw-alias-border-l1));background:color-mix(in srgb,var(--dsw-alias-brand-primary) 12%,transparent)}
+  .tlcx-pill.is-on{color:var(--dsw-alias-brand-primary);border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 45%,var(--dsw-alias-border-l1))!important}
   .tlcx-dot{width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-state-idle-primary);flex:none}
   .tlcx-pill.is-on .tlcx-dot{background:var(--dsw-alias-brand-primary)}
   .tlcx-pill.is-busy .tlcx-dot{background:var(--dsw-alias-state-warn-primary);animation:tlcx-pulse 1.1s ease-in-out infinite}
@@ -4954,24 +4956,30 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
         const qualities = ((config && config.qualities) || DEFAULT_QUALITIES).filter((item) => !item.apiOnly || item.key === '8k')
         const presetKeys = config && config.ratios ? Object.keys(config.ratios) : DEFAULT_RATIOS.map((item) => item.key)
         const nowModel = findModel(config, state.providerId, state.modelId)
-        const pick = (id, label, value, options, field) =>
-          h('span', { key: id, className: 'tlcx-pick', title: label }, [
-            h('select', {
-              key: 'sel',
-              className: 'tlcx-bare',
-              value: value,
-              'aria-label': label,
-              onChange: (event) => actions.setField(key, field, event.target.value),
-            }, options.map((item) => h('option', { key: item.value, value: item.value }, item.label))),
+        // 自绘文字 + 全透明原生 select 覆盖层：宿主给 composer 里的 select 挂了底色与边框，
+        // 只写 background:transparent 会被盖掉（0.20.6 的实测截图），所以视觉全由我们自己画，
+        // 原生 select 只负责交互（opacity:0 铺满整块，点哪都能展开系统选择器）。
+        const pick = (id, label, value, options, field) => {
+          const picked = options.find((item) => item.value === value) || options[0] || { label: "" }
+          return h("span", { key: id, className: "tlcx-pick", title: label + "：" + picked.label }, [
+            h("span", { key: "label", className: "tlcx-pick-label" }, picked.label),
             ICONS.chevron(10),
+            h("select", {
+              key: "sel",
+              className: "tlcx-pick-input",
+              value: value,
+              "aria-label": label,
+              onChange: (event) => actions.setField(key, field, event.target.value),
+            }, options.map((item) => h("option", { key: item.value, value: item.value }, item.label))),
           ])
+        }
         return h('span', { ref: hostRef, className: 'tlcx-inline' }, [
           pick('size', nowModel ? '尺寸档 · ' + (nowModel.label || nowModel.id) : '尺寸档', state.quality, qualities.map((item) => ({ value: item.key, label: item.label || item.key })), 'quality'),
           pick('ratio', '画面比例', state.ratio, presetKeys.map((item) => ({ value: item, label: item })).concat([{ value: CUSTOM_RATIO, label: '自定义' }]), 'ratio'),
           state.ratio === CUSTOM_RATIO
             ? h('input', {
                 key: 'custom',
-                className: 'tlcx-bare tlcx-size-input',
+                className: 'tlcx-size-input',
                 value: state.customSize || '',
                 placeholder: '1024x1024',
                 spellCheck: false,
