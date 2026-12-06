@@ -4932,7 +4932,6 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
         const state = useSession(key)
         const hostRef = useRef(null)
         const [openPick, setOpenPick] = useState('')
-        const [pickPos, setPickPos] = useState(null)
 
 // 自绘下拉：菜单落在 hostRef 内部，点菜单项不算「外部」；点空白或 Esc 收起。
         useEffect(() => {
@@ -5067,7 +5066,6 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
         const pick = (id, label, value, options, field) => {
           const picked = options.find((item) => item.value === value) || options[0] || { label: '' }
           const open = openPick === id
-          const at = open ? pickPos : null
           return h(
             'span',
             { key: id, className: 'tlcx-pick', style: { position: 'relative', display: 'inline-flex', alignItems: 'center' } },
@@ -5087,8 +5085,6 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
                       setOpenPick('')
                       return
                     }
-                    const rect = event.currentTarget.getBoundingClientRect()
-                    setPickPos({ left: rect.left, top: rect.top, width: rect.width })
                     setOpenPick(id)
                   },
                   style: {
@@ -5126,10 +5122,10 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
                       role: 'listbox',
                       className: 'tlcx-menu',
                       style: {
-                        position: at ? 'fixed' : 'absolute',
+                        position: 'absolute',
                         zIndex: '2147483000',
-                        left: at ? at.left + 'px' : '0',
-                        bottom: at ? (window.innerHeight - at.top + 6) + 'px' : 'calc(100% + 6px)',
+                        left: '0',
+                        bottom: 'calc(100% + 6px)',
                         minWidth: '128px',
                         display: 'flex',
                         flexDirection: 'column',

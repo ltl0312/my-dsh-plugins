@@ -62,7 +62,13 @@ describe('透明下拉与比例', () => {
     // 视觉属性必须写在 style 对象里，而不是等外部样式表落地
     expect(text).toMatch(/background: 'transparent'[\s\S]{0,400}?boxShadow: 'none'/)
     expect(text).toContain("appearance: 'none'")
-    expect(text).toContain("position: at ? 'fixed' : 'absolute'")
+    // 0.20.9 的教训：position:fixed 会被宿主带 transform/backdrop-filter 的祖先改写
+    // 包含块，getBoundingClientRect 算出来的视口坐标落到菜单上就是错位的。菜单改为
+    // 锚在 .tlcx-pick 内部的绝对定位，一次都不用视口坐标。
+    expect(text).toContain("position: 'absolute',")
+    expect(text).toContain("bottom: 'calc(100% + 6px)',")
+    expect(text).not.toContain('pickPos')
+    expect(text).not.toContain('event.currentTarget.getBoundingClientRect')
     // 原生 select 覆盖层与 0.20.7 那套 !important 兜底全部退役
     expect(text).not.toContain('tlcx-pick-input')
     expect(text).not.toContain("h('select'")
