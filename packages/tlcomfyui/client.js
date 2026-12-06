@@ -4750,8 +4750,10 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
   .tlcx-wrap{display:inline-flex;align-items:center;gap:6px;position:relative}
   .tlcx-inline{display:inline-flex;align-items:center;gap:6px}
 .tlcx-inline:empty{display:none}
-.tlcx-mini{height:28px;max-width:156px;padding:0 10px;border-radius:999px;border:1px solid transparent;background:var(--dsw-alias-bg-layer-2, rgba(127,127,127,.12));color:var(--dsw-alias-label-secondary);font:12px/1 system-ui,-apple-system,"Segoe UI",sans-serif;cursor:pointer;appearance:none;-webkit-appearance:none;background-image:linear-gradient(45deg,transparent 50%,currentColor 50%),linear-gradient(135deg,currentColor 50%,transparent 50%);background-position:calc(100% - 13px) 12px,calc(100% - 9px) 12px;background-size:4px 4px,4px 4px;background-repeat:no-repeat;padding-right:24px}
-.tlcx-mini:hover{background-color:var(--dsw-alias-bg-layer-3, rgba(127,127,127,.18));color:var(--dsw-alias-label-primary)}
+.tlcx-mini{height:24px;padding:0 14px 0 0;border:none;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary);font:12px/1 system-ui,-apple-system,"Segoe UI",sans-serif;cursor:pointer;appearance:none;-webkit-appearance:none;background-image:linear-gradient(45deg,transparent 50%,currentColor 50%),linear-gradient(135deg,currentColor 50%,transparent 50%);background-position:calc(100% - 8px) 10px,calc(100% - 4px) 10px;background-size:4px 4px,4px 4px;background-repeat:no-repeat}
+.tlcx-mini:hover{color:var(--dsw-alias-label-primary)}
+.tlcx-mini:focus-visible{outline:none;box-shadow:0 0 0 2px var(--dsw-alias-brand-primary)}
+.tlcx-mini-custom{width:96px;height:24px;padding:0 8px;border-radius:6px;border:1px solid var(--dsw-alias-border-l1);background:transparent;color:var(--dsw-alias-label-primary);font:12px/1 system-ui,-apple-system,"Segoe UI",sans-serif}
 .tlcx-card-slim{gap:6px;padding:8px 10px}
 .tlcx-card-slim .tlcx-image{max-height:280px;object-fit:contain}
 .tlcx-mini:focus-visible{outline:none;box-shadow:0 0 0 2px var(--dsw-alias-brand-primary)}
@@ -4860,47 +4862,54 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
 
         useEffect(() => {
           if (!state.enabled) return undefined
-          const sel = 'button, [role="button"], [class*="modes"], [class*="standardControls"], [class*="autoContinue"], [class*="modesRow"]'
-          const labels = ['完全权限', '自动继续', '跟随默认', 'AI 控制电脑', '专家']
-          const touches = new Set()
+          const hidden = new Set()
           const apply = () => {
             const node = hostRef.current
             if (!node) return
-            const bar = node.closest('[class*="InputBar"]') || node.parentElement
-            if (!bar) return
-            bar.querySelectorAll(sel).forEach((el) => {
-              if (el === node || el.contains(node) || node.contains(el)) return
-              const text = el.textContent || ''
-              const hit = labels.some((label) => text.includes(label)) || /modes|standardControls|autoContinue/i.test(String(el.className))
-              if (!hit) return
-              if (el.dataset.tlcxHidden === undefined) el.dataset.tlcxHidden = el.style.display || ''
-              el.style.display = 'none'
-              touches.add(el)
-            })
+            const group = node.parentElement
+            if (group) {
+              Array.from(group.children).forEach((el) => {
+                if (el === node || node.contains(el)) return
+                const text = (el.textContent || '').trim()
+                if (!text || text === '+') return
+                hidden.add(el)
+                if (el.style.display !== 'none') el.style.display = 'none'
+              })
+            }
+            const bar = node.closest('[class*="InputBar"]')
+            if (bar) {
+              bar.querySelectorAll('[class*="modes"], [class*="autoContinue"], [class*="permission"], [class*="planToggle"]').forEach((el) => {
+                if (el === node || el.contains(node) || node.contains(el) || el === group) return
+                hidden.add(el)
+                if (el.style.display !== 'none') el.style.display = 'none'
+              })
+            }
           }
           apply()
           const observer = new MutationObserver(() => apply())
-          const watch = () => {
-            const node = hostRef.current
-            const bar = node && (node.closest('[class*="InputBar"]') || node.parentElement)
-            if (bar && !observer.__tlcxBound) {
-              observer.observe(bar, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class'] })
-              observer.__tlcxBound = true
-            }
-          }
-          watch()
-          const timer = setInterval(() => { apply(); watch() }, 500)
+          const self = hostRef.current
+          const group = self && self.parentElement
+          if (group) observer.observe(group, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class'] })
+          const timer = setInterval(apply, 500)
           return () => {
             clearInterval(timer)
             observer.disconnect()
-            touches.forEach((el) => {
-              if (el.dataset.tlcxHidden !== undefined) {
-                el.style.display = el.dataset.tlcxHidden
-                delete el.dataset.tlcxHidden
-              }
-            })
+            hidden.forEach((el) => { el.style.display = '' })
           }
         }, [state.enabled])
+
+        // 模型：不再单独给下拉，用 provider 默认模型（原生选择器选生图模型时也认）
+        useEffect(() => {
+          if (!state.enabled || !state.config) return undefined
+          const provider = findProvider(state.config, state.providerId)
+          const models = (provider && provider.models) || []
+          if (models.length === 0) return undefined
+          const current = state.modelId
+          if (current && models.some((item) => item.id === current)) return undefined
+          const next = (provider && provider.defaultModel) || (models[0] && models[0].id) || ''
+          if (next && next !== current) actions.setField(key, 'modelId', next)
+          return undefined
+        }, [state.enabled, state.config, state.providerId, state.modelId, key])
 
         useEffect(() => {
           if (!state.enabled) return undefined
@@ -4919,18 +4928,16 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
 
         if (!state.enabled) return h('span', { ref: hostRef, className: 'tlcx-inline' })
         const config = state.config
-        const qualities = (config && config.qualities) || DEFAULT_QUALITIES
-        const ratios = (config && config.ratios) ? Object.keys(config.ratios).map((k) => ({ key: k, label: k })) : DEFAULT_RATIOS
-        const provider = findProvider(config, state.providerId)
-        const models = (provider && provider.models) || []
-        const busy = state.submitting || (state.job && (state.job.state === 'queued' || state.job.state === 'running'))
+        const qualities = ((config && config.qualities) || DEFAULT_QUALITIES).filter((item) => !item.apiOnly || item.key === '8k')
+        const presetKeys = config && config.ratios ? Object.keys(config.ratios) : DEFAULT_RATIOS.map((item) => item.key)
+        const nowModel = findModel(config, state.providerId, state.modelId)
         return h('span', { ref: hostRef, className: 'tlcx-inline' }, [
           h('select', {
             key: 'size',
             className: 'tlcx-mini',
             value: state.quality,
             'aria-label': '生成尺寸',
-            title: '生成尺寸（清晰度档）',
+            title: nowModel ? '尺寸档 · ' + (nowModel.label || nowModel.id) : '尺寸档',
             onChange: (event) => actions.setField(key, 'quality', event.target.value),
           }, qualities.map((item) => h('option', { key: item.key, value: item.key }, item.label || item.key))),
           h('select', {
@@ -4940,18 +4947,20 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
             'aria-label': '画面比例',
             title: '画面比例',
             onChange: (event) => actions.setField(key, 'ratio', event.target.value),
-          }, ratios.map((item) => h('option', { key: item.key, value: item.key }, item.label || item.key))),
-          h('select', {
-            key: 'model',
-            className: 'tlcx-mini',
-            value: state.modelId,
-            'aria-label': '生图模型',
-            title: '生图模型',
-            disabled: busy || models.length === 0,
-            onChange: (event) => actions.setField(key, 'modelId', event.target.value),
-          }, models.length === 0
-            ? [h('option', { key: '_none', value: '' }, '无可用模型')]
-            : models.map((item) => h('option', { key: item.id, value: item.id }, item.label || item.id))),
+          }, presetKeys
+            .map((item) => h('option', { key: item, value: item }, item))
+            .concat([h('option', { key: 'custom', value: CUSTOM_RATIO }, '自定义')])),
+          state.ratio === CUSTOM_RATIO
+            ? h('input', {
+                key: 'custom',
+                className: 'tlcx-mini-custom',
+                value: state.customSize || '',
+                placeholder: '1024x1024',
+                spellCheck: false,
+                'aria-label': '自定义尺寸',
+                onChange: (event) => actions.setField(key, 'customSize', event.target.value),
+              })
+            : null,
         ])
       }
 
