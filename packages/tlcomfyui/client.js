@@ -3998,6 +3998,9 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
             h('path', { key: 'c', d: 'M21 15.5l-4.5-4.5L7 20.5' }),
           ])
         },
+        chevron(size = 10) {
+          return svg(size, [h('path', { key: 'a', d: 'M6 9l6 6 6-6' })])
+        },
         download(size = 14) {
           return svg(size, [
             h('path', { key: 'a', d: 'M12 4v10' }),
@@ -4750,10 +4753,14 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
   .tlcx-wrap{display:inline-flex;align-items:center;gap:6px;position:relative}
   .tlcx-inline{display:inline-flex;align-items:center;gap:6px}
 .tlcx-inline:empty{display:none}
-.tlcx-mini{height:24px;padding:0 14px 0 0;border:none;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary);font:12px/1 system-ui,-apple-system,"Segoe UI",sans-serif;cursor:pointer;appearance:none;-webkit-appearance:none;background-image:linear-gradient(45deg,transparent 50%,currentColor 50%),linear-gradient(135deg,currentColor 50%,transparent 50%);background-position:calc(100% - 8px) 10px,calc(100% - 4px) 10px;background-size:4px 4px,4px 4px;background-repeat:no-repeat}
+.tlcx-pick{position:relative;display:inline-flex;align-items:center}
+.tlcx-pick svg{position:absolute;right:1px;pointer-events:none;opacity:.5}
+.tlcx-bare{height:26px;padding:0 15px 0 4px;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary);font:12px/1 system-ui,-apple-system,"Segoe UI",sans-serif;cursor:pointer;appearance:none;-webkit-appearance:none;box-shadow:none}
+.tlcx-bare:hover{color:var(--dsw-alias-label-primary)}
+.tlcx-bare:focus-visible{outline:none;box-shadow:0 0 0 2px var(--dsw-alias-brand-primary)}
 .tlcx-mini:hover{color:var(--dsw-alias-label-primary)}
 .tlcx-mini:focus-visible{outline:none;box-shadow:0 0 0 2px var(--dsw-alias-brand-primary)}
-.tlcx-mini-custom{width:96px;height:24px;padding:0 8px;border-radius:6px;border:1px solid var(--dsw-alias-border-l1);background:transparent;color:var(--dsw-alias-label-primary);font:12px/1 system-ui,-apple-system,"Segoe UI",sans-serif}
+.tlcx-size-input{width:82px;padding:0 6px;background:transparent;border:0;border-bottom:1px solid var(--dsw-alias-border-l1);border-radius:0;color:var(--dsw-alias-label-primary)}
 .tlcx-card-slim{gap:6px;padding:8px 10px}
 .tlcx-card-slim .tlcx-image{max-height:280px;object-fit:contain}
 .tlcx-mini:focus-visible{outline:none;box-shadow:0 0 0 2px var(--dsw-alias-brand-primary)}
@@ -4862,35 +4869,42 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
 
         useEffect(() => {
           if (!state.enabled) return undefined
+          const SEL = '[data-slot="conversation.input.permission"],[data-slot="conversation.input.plan"],[data-slot="conversation.input.request"]'
           const hidden = new Set()
+          const scopeOf = (node) => {
+            let el = node
+            for (let i = 0; i < 8 && el; i += 1) {
+              if (el.querySelector(SEL)) return el
+              el = el.parentElement
+            }
+            return null
+          }
+          const LABELS = ['完全权限', '自动继续', 'AI 控制电脑', '专家团', '专家']
           const apply = () => {
             const node = hostRef.current
             if (!node) return
-            const group = node.parentElement
-            if (group) {
-              Array.from(group.children).forEach((el) => {
-                if (el === node || node.contains(el)) return
-                const text = (el.textContent || '').trim()
-                if (!text || text === '+') return
-                hidden.add(el)
-                if (el.style.display !== 'none') el.style.display = 'none'
-              })
-            }
-            const bar = node.closest('[class*="InputBar"]')
-            if (bar) {
-              bar.querySelectorAll('[class*="modes"], [class*="autoContinue"], [class*="permission"], [class*="planToggle"]').forEach((el) => {
-                if (el === node || el.contains(node) || node.contains(el) || el === group) return
-                hidden.add(el)
-                if (el.style.display !== 'none') el.style.display = 'none'
-              })
-            }
+            const bar = node.closest('[class*="InputBar"]') || scopeOf(node)
+            if (!bar) return
+            bar.querySelectorAll(SEL).forEach((el) => {
+              if (el === node || el.contains(node) || node.contains(el)) return
+              hidden.add(el)
+              if (el.style.display !== 'none') el.style.display = 'none'
+            })
+            bar.querySelectorAll('button,[role="button"],[class*="permission"],[class*="mode"],[class*="expert"]').forEach((el) => {
+              if (el === node || el.contains(node) || node.contains(el)) return
+              if (el.getBoundingClientRect().height > 40) return
+              const text = (el.textContent || '').replace(/\s+/g, '')
+              if (!text || LABELS.indexOf(text) < 0) return
+              hidden.add(el)
+              if (el.style.display !== 'none') el.style.display = 'none'
+            })
           }
           apply()
           const observer = new MutationObserver(() => apply())
           const self = hostRef.current
-          const group = self && self.parentElement
-          if (group) observer.observe(group, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class'] })
-          const timer = setInterval(apply, 500)
+          const scope0 = self ? scopeOf(self) : null
+          if (scope0) observer.observe(scope0, { childList: true, subtree: true })
+          const timer = setInterval(apply, 400)
           return () => {
             clearInterval(timer)
             observer.disconnect()
@@ -4931,29 +4945,24 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
         const qualities = ((config && config.qualities) || DEFAULT_QUALITIES).filter((item) => !item.apiOnly || item.key === '8k')
         const presetKeys = config && config.ratios ? Object.keys(config.ratios) : DEFAULT_RATIOS.map((item) => item.key)
         const nowModel = findModel(config, state.providerId, state.modelId)
+        const pick = (id, label, value, options, field) =>
+          h('span', { key: id, className: 'tlcx-pick', title: label }, [
+            h('select', {
+              key: 'sel',
+              className: 'tlcx-bare',
+              value: value,
+              'aria-label': label,
+              onChange: (event) => actions.setField(key, field, event.target.value),
+            }, options.map((item) => h('option', { key: item.value, value: item.value }, item.label))),
+            ICONS.chevron(10),
+          ])
         return h('span', { ref: hostRef, className: 'tlcx-inline' }, [
-          h('select', {
-            key: 'size',
-            className: 'tlcx-mini',
-            value: state.quality,
-            'aria-label': '生成尺寸',
-            title: nowModel ? '尺寸档 · ' + (nowModel.label || nowModel.id) : '尺寸档',
-            onChange: (event) => actions.setField(key, 'quality', event.target.value),
-          }, qualities.map((item) => h('option', { key: item.key, value: item.key }, item.label || item.key))),
-          h('select', {
-            key: 'ratio',
-            className: 'tlcx-mini',
-            value: state.ratio,
-            'aria-label': '画面比例',
-            title: '画面比例',
-            onChange: (event) => actions.setField(key, 'ratio', event.target.value),
-          }, presetKeys
-            .map((item) => h('option', { key: item, value: item }, item))
-            .concat([h('option', { key: 'custom', value: CUSTOM_RATIO }, '自定义')])),
+          pick('size', nowModel ? '尺寸档 · ' + (nowModel.label || nowModel.id) : '尺寸档', state.quality, qualities.map((item) => ({ value: item.key, label: item.label || item.key })), 'quality'),
+          pick('ratio', '画面比例', state.ratio, presetKeys.map((item) => ({ value: item, label: item })).concat([{ value: CUSTOM_RATIO, label: '自定义' }]), 'ratio'),
           state.ratio === CUSTOM_RATIO
             ? h('input', {
                 key: 'custom',
-                className: 'tlcx-mini-custom',
+                className: 'tlcx-bare tlcx-size-input',
                 value: state.customSize || '',
                 placeholder: '1024x1024',
                 spellCheck: false,
@@ -4963,6 +4972,7 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
             : null,
         ])
       }
+
 
       // ── 结果卡片 + 设置面板（conversation.input.dock）─────────────────────────
       function ImageGenDock(props) {
