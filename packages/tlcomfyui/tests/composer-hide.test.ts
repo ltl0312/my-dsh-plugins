@@ -51,21 +51,27 @@ describe('透明下拉与比例', () => {
     expect(source()).not.toContain('tlcx-mini')
   })
 
-  it('下拉视觉自绘，原生 select 只做全透明覆盖层', () => {
-    const pick = rule('.tlcx-pick')
-    const input = rule('.tlcx-pick-input')
-    // 宿主给 composer 的 select 挂了底与边框，只写 background:transparent 会被盖掉（实测灰底 + 原生箭头），
-    // 所以视觉属性一律 !important，原生 select 必须 opacity:0 铺满整块。
-    expect(pick).toBeTruthy()
-    expect(pick).toContain('background:transparent!important')
-    expect(pick).toContain('border:0!important')
-    expect(input).toBeTruthy()
-    expect(input).toContain('background:transparent!important')
-    expect(input).toContain('border:0!important')
-    expect(input).toContain('opacity:0!important')
-    expect(input).toContain('appearance:none!important')
-    // 旧的单层 select 类已下线
-    expect(source()).not.toContain('tlcx-bare')
+  // 0.20.7 的教训：插件注入的 <style> 在会话上下文里可能整块不生效（实测 opacity:0 没落地，
+  // 屏幕上同时出现自绘文字和原生 select 框）。所以 0.20.8 起控件视觉一律走行内 style，
+  // 并且不再使用原生 select —— OS 控件的底色与箭头本来就压不住。
+  it('下拉视觉走行内样式，原生 select 彻底下线', () => {
+    const text = source()
+    expect(text).toContain("className: 'tlcx-pick-btn'")
+    expect(text).toContain("'aria-haspopup': 'listbox'")
+    expect(text).toContain("className: 'tlcx-menu'")
+    // 视觉属性必须写在 style 对象里，而不是等外部样式表落地
+    expect(text).toMatch(/background: 'transparent'[\s\S]{0,400}?boxShadow: 'none'/)
+    expect(text).toContain("appearance: 'none'")
+    expect(text).toContain("position: at ? 'fixed' : 'absolute'")
+    // 原生 select 覆盖层与 0.20.7 那套 !important 兜底全部退役
+    expect(text).not.toContain('tlcx-pick-input')
+    expect(text).not.toContain("h('select'")
+    expect(text).not.toContain('tlcx-bare')
+  })
+
+  it('比例档位可读，不再直接暴露 0..6 这种键名', () => {
+    expect(source()).toContain('const ratioEntries = () =>')
+    expect(source()).toContain('const token = raw.match(')
   })
 
   it('比例可选且带「自定义」与自定义尺寸输入', () => {

@@ -4001,6 +4001,9 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
         chevron(size = 10) {
           return svg(size, [h('path', { key: 'a', d: 'M6 9l6 6 6-6' })])
         },
+        check(size = 12) {
+          return svg(size, [h('path', { key: 'a', d: 'M5 12.5l4.5 4.5L19 7.5' })])
+        },
         download(size = 14) {
           return svg(size, [
             h('path', { key: 'a', d: 'M12 4v10' }),
@@ -4317,10 +4320,20 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
             },
           ]
         }
+        // GET /config 的 ratios 是对象（{ '9:16': '9:16 (Portrait Widescreen)', … }）；
+        // 只认数组会让 composer 退回 DEFAULT_RATIOS —— 而 0.20.7 又把 Object.keys(数组) 当键名，
+        // 于是下拉里出现了 0..6 这种索引。这里把两种形状都收敛成 [{ key, label }]，标签去掉比例前缀。
+        const ratioEntry = (key, label) => {
+          const clean = String(label || key).replace(/^\s*\d+\s*:\s*\d+\s*[·:\-—]?\s*/, '').trim()
+          return { key: String(key), label: clean || String(key) }
+        }
+        const ratiosRaw = body && body.ratios
         const ratios =
-          Array.isArray(body && body.ratios) && body.ratios.length
-            ? body.ratios.filter((r) => r && r.key).map((r) => ({ key: String(r.key), label: String(r.label || r.key) }))
-            : DEFAULT_RATIOS
+          Array.isArray(ratiosRaw) && ratiosRaw.length
+            ? ratiosRaw.filter((r) => r && r.key).map((r) => ratioEntry(r.key, r.label))
+            : ratiosRaw && typeof ratiosRaw === 'object' && Object.keys(ratiosRaw).length
+              ? Object.keys(ratiosRaw).map((key) => ratioEntry(key, ratiosRaw[key]))
+              : DEFAULT_RATIOS.map((r) => ratioEntry(r.key, r.label))
         const qualities =
           Array.isArray(body && body.qualities) && body.qualities.length
             ? body.qualities
@@ -4758,7 +4771,6 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
 .tlcx-pick:focus-within{outline:none;box-shadow:0 0 0 2px var(--dsw-alias-brand-primary)!important}
 .tlcx-pick-label{pointer-events:none}
 .tlcx-pick svg{position:static;flex:none;opacity:.55;pointer-events:none}
-.tlcx-pick-input{position:absolute;inset:0;width:100%;height:100%;margin:0;padding:0;border:0!important;background:transparent!important;box-shadow:none!important;color:transparent!important;opacity:0!important;appearance:none!important;-webkit-appearance:none!important;cursor:pointer;font:inherit}
 .tlcx-size-input{width:82px;height:26px;padding:0 6px;border:0!important;border-bottom:1px solid var(--dsw-alias-border-l1)!important;border-radius:0;background:transparent!important;box-shadow:none!important;color:var(--dsw-alias-label-primary);font:12px/1 system-ui,-apple-system,"Segoe UI",sans-serif;outline:none}
 .tlcx-size-input:focus{border-bottom-color:var(--dsw-alias-brand-primary)!important}
 .tlcx-card-slim{gap:6px;padding:8px 10px}
@@ -4841,7 +4853,10 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
         const label = busy ? '生图中' : '生图'
         return h(
           'span',
-          { className: 'tlcx-wrap' },
+          {
+            className: 'tlcx-wrap',
+            style: { display: 'inline-flex', alignItems: 'center', gap: '6px', position: 'relative' },
+          },
           h(
             'button',
             {
@@ -4851,9 +4866,47 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
               'aria-checked': state.enabled,
               'aria-label': '生图开关',
               title: state.enabled ? '关闭生图：收起提示词与尺寸设置' : '开启生图：优化输入框里的提示词并准备出图',
+              style: {
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '5px',
+                height: '28px',
+                padding: '0 9px',
+                margin: 0,
+                border:
+                  '1px solid ' +
+                  (state.enabled
+                    ? 'color-mix(in srgb, var(--dsw-alias-brand-primary, #4f8cff) 45%, var(--dsw-alias-border-l1, rgba(255,255,255,.14)))'
+                    : 'var(--dsw-alias-border-l1, rgba(255,255,255,.14))'),
+                borderRadius: '999px',
+                background: 'transparent',
+                boxShadow: 'none',
+                appearance: 'none',
+                WebkitAppearance: 'none',
+                color: state.enabled
+                  ? 'var(--dsw-alias-brand-primary, #4f8cff)'
+                  : 'var(--dsw-alias-label-secondary, rgba(235,238,245,.62))',
+                font: 'inherit',
+                fontSize: '12px',
+                lineHeight: '1',
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+              },
               onClick: () => actions.toggle(key),
             },
-            h('span', { className: 'tlcx-dot', 'aria-hidden': 'true' }),
+            h('span', {
+              className: 'tlcx-dot',
+              'aria-hidden': 'true',
+              style: {
+                width: '6px',
+                height: '6px',
+                borderRadius: '999px',
+                flex: 'none',
+                background: state.enabled
+                  ? 'var(--dsw-alias-brand-primary, #4f8cff)'
+                  : 'var(--dsw-alias-label-secondary, rgba(235,238,245,.28))',
+              },
+            }),
             ICONS.image(13),
             h('span', null, label),
           ),
@@ -4878,6 +4931,26 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
         const key = props && props.sessionId ? String(props.sessionId) : 'anon'
         const state = useSession(key)
         const hostRef = useRef(null)
+        const [openPick, setOpenPick] = useState('')
+        const [pickPos, setPickPos] = useState(null)
+
+// 自绘下拉：菜单落在 hostRef 内部，点菜单项不算「外部」；点空白或 Esc 收起。
+        useEffect(() => {
+          if (!openPick) return undefined
+          const onDown = (event) => {
+            const node = hostRef.current
+            if (node && event.target && node.contains(event.target)) return
+            setOpenPick('')
+          }
+          const onKey = (event) => { if (event.key === 'Escape') setOpenPick('') }
+          window.addEventListener('pointerdown', onDown, true)
+          window.addEventListener('keydown', onKey, true)
+          return () => {
+            window.removeEventListener('pointerdown', onDown, true)
+            window.removeEventListener('keydown', onKey, true)
+          }
+        }, [openPick])
+
 
         useEffect(() => {
           if (!state.enabled) return undefined
@@ -4956,26 +5029,167 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
         const qualities = ((config && config.qualities) || DEFAULT_QUALITIES).filter((item) => !item.apiOnly || item.key === '8k')
         const presetKeys = config && config.ratios ? Object.keys(config.ratios) : DEFAULT_RATIOS.map((item) => item.key)
         const nowModel = findModel(config, state.providerId, state.modelId)
-        // 自绘文字 + 全透明原生 select 覆盖层：宿主给 composer 里的 select 挂了底色与边框，
-        // 只写 background:transparent 会被盖掉（0.20.6 的实测截图），所以视觉全由我们自己画，
-        // 原生 select 只负责交互（opacity:0 铺满整块，点哪都能展开系统选择器）。
-        const pick = (id, label, value, options, field) => {
-          const picked = options.find((item) => item.value === value) || options[0] || { label: "" }
-          return h("span", { key: id, className: "tlcx-pick", title: label + "：" + picked.label }, [
-            h("span", { key: "label", className: "tlcx-pick-label" }, picked.label),
-            ICONS.chevron(10),
-            h("select", {
-              key: "sel",
-              className: "tlcx-pick-input",
-              value: value,
-              "aria-label": label,
-              onChange: (event) => actions.setField(key, field, event.target.value),
-            }, options.map((item) => h("option", { key: item.value, value: item.value }, item.label))),
-          ])
+        // 视觉一律走行内样式：宿主给 composer 里的 select/button 挂了类选择器（0.20.6 实测把 transparent 盖掉），
+        // 而插件注入的 <style> 在部分会话上下文里根本没进作用域（0.20.7 实测 opacity:0 完全没生效，
+        // 屏幕上同时出现「自绘文字 + 原生 select 框」两份）。所以不再和宿主抢样式：
+        // 不用原生 select（OS 控件的箭头和底色本来也压不住），改成自绘按钮 + 自绘菜单，颜色全部写成行内 style。
+        const S = {
+          muted: 'var(--dsw-alias-label-secondary, rgba(235,238,245,.62))',
+          strong: 'var(--dsw-alias-label-primary, #eef1f7)',
+          line: 'var(--dsw-alias-border-l1, rgba(255,255,255,.14))',
+          brand: 'var(--dsw-alias-brand-primary, #4f8cff)',
+          rise: 'var(--dsw-alias-bg-elevated, #23252b)',
         }
-        return h('span', { ref: hostRef, className: 'tlcx-inline' }, [
+        const ratioLabel = (item) => {
+          const raw = String((item && item.label) || (item && item.key) || item || '')
+          const token = raw.match(/\d+\s*:\s*\d+/)
+          if (token) return token[0].replace(/\s+/g, '')
+          const byKey = String((item && item.key) || item || '').match(/\d+\s*:\s*\d+/)
+          if (byKey) return byKey[0].replace(/\s+/g, '')
+          return raw || '1:1'
+        }
+        const ratioEntries = () => {
+          const ratios = config && config.ratios
+          if (Array.isArray(ratios)) {
+            return ratios.map((item, index) => ({
+              value: String((item && item.key) || item || index + 1),
+              label: /^\d+$/.test(ratioLabel(item)) && DEFAULT_RATIOS[index] ? ratioLabel(DEFAULT_RATIOS[index]) : ratioLabel(item),
+            }))
+          }
+          if (ratios && typeof ratios === 'object') {
+            return Object.keys(ratios).map((item) => ({
+              value: String(item),
+              label: ratioLabel({ key: item, label: ratios[item] }),
+            }))
+          }
+          return DEFAULT_RATIOS.map((item) => ({ value: item.key, label: ratioLabel(item) }))
+        }
+        const pick = (id, label, value, options, field) => {
+          const picked = options.find((item) => item.value === value) || options[0] || { label: '' }
+          const open = openPick === id
+          const at = open ? pickPos : null
+          return h(
+            'span',
+            { key: id, className: 'tlcx-pick', style: { position: 'relative', display: 'inline-flex', alignItems: 'center' } },
+            [
+              h(
+                'button',
+                {
+                  key: 'btn',
+                  type: 'button',
+                  className: 'tlcx-pick-btn',
+                  title: label + '：' + picked.label,
+                  'aria-label': label + '，当前 ' + picked.label,
+                  'aria-haspopup': 'listbox',
+                  'aria-expanded': open ? 'true' : 'false',
+                  onClick: (event) => {
+                    if (open) {
+                      setOpenPick('')
+                      return
+                    }
+                    const rect = event.currentTarget.getBoundingClientRect()
+                    setPickPos({ left: rect.left, top: rect.top, width: rect.width })
+                    setOpenPick(id)
+                  },
+                  style: {
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '3px',
+                    height: '26px',
+                    margin: 0,
+                    padding: '0 2px',
+                    border: '0',
+                    outline: 'none',
+                    borderRadius: '6px',
+                    background: 'transparent',
+                    boxShadow: 'none',
+                    appearance: 'none',
+                    WebkitAppearance: 'none',
+                    color: open ? S.strong : S.muted,
+                    font: 'inherit',
+                    fontSize: '12px',
+                    lineHeight: '1',
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                  },
+                },
+                [
+                  h('span', { key: 'label', className: 'tlcx-pick-label', style: { pointerEvents: 'none' } }, picked.label),
+                  ICONS.chevron(9),
+                ],
+              ),
+              open
+                ? h(
+                    'span',
+                    {
+                      key: 'menu',
+                      role: 'listbox',
+                      className: 'tlcx-menu',
+                      style: {
+                        position: at ? 'fixed' : 'absolute',
+                        zIndex: '2147483000',
+                        left: at ? at.left + 'px' : '0',
+                        bottom: at ? (window.innerHeight - at.top + 6) + 'px' : 'calc(100% + 6px)',
+                        minWidth: '128px',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '2px',
+                        padding: '4px',
+                        border: '1px solid ' + S.line,
+                        borderRadius: '10px',
+                        background: S.rise,
+                        boxShadow: '0 14px 34px rgba(0,0,0,.45)',
+                      },
+                    },
+                    options.map((item) => {
+                      const active = item.value === value
+                      return h(
+                        'button',
+                        {
+                          key: item.value,
+                          type: 'button',
+                          role: 'option',
+                          'aria-selected': active ? 'true' : 'false',
+                          onClick: (event) => {
+                            event.preventDefault()
+                            event.stopPropagation()
+                            setOpenPick('')
+                            actions.setField(key, field, item.value)
+                          },
+                          style: {
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: '10px',
+                            width: '100%',
+                            height: '26px',
+                            padding: '0 8px',
+                            border: '0',
+                            borderRadius: '6px',
+                            background: active ? 'color-mix(in srgb, ' + S.brand + ' 20%, transparent)' : 'transparent',
+                            color: active ? S.strong : S.muted,
+                            font: 'inherit',
+                            fontSize: '12px',
+                            textAlign: 'left',
+                            cursor: 'pointer',
+                            whiteSpace: 'nowrap',
+                          },
+                        },
+                        [h('span', { key: 'text' }, item.label), active ? ICONS.check(11) : null],
+                      )
+                    }),
+                  )
+                : null,
+            ],
+          )
+        }
+        return h('span', {
+          ref: hostRef,
+          className: 'tlcx-inline',
+          style: { display: 'inline-flex', alignItems: 'center', gap: '4px', position: 'relative' },
+        }, [
           pick('size', nowModel ? '尺寸档 · ' + (nowModel.label || nowModel.id) : '尺寸档', state.quality, qualities.map((item) => ({ value: item.key, label: item.label || item.key })), 'quality'),
-          pick('ratio', '画面比例', state.ratio, presetKeys.map((item) => ({ value: item, label: item })).concat([{ value: CUSTOM_RATIO, label: '自定义' }]), 'ratio'),
+          pick('ratio', '画面比例', state.ratio, ratioEntries().concat([{ value: CUSTOM_RATIO, label: '自定义' }]), 'ratio'),
           state.ratio === CUSTOM_RATIO
             ? h('input', {
                 key: 'custom',
@@ -4985,6 +5199,21 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
                 spellCheck: false,
                 'aria-label': '自定义尺寸',
                 onChange: (event) => actions.setField(key, 'customSize', event.target.value),
+                style: {
+                  width: '78px',
+                  height: '26px',
+                  padding: '0 4px',
+                  margin: 0,
+                  border: '0',
+                  borderBottom: '1px solid ' + S.line,
+                  borderRadius: 0,
+                  background: 'transparent',
+                  boxShadow: 'none',
+                  color: S.strong,
+                  font: 'inherit',
+                  fontSize: '12px',
+                  outline: 'none',
+                },
               })
             : null,
         ])
