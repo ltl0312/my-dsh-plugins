@@ -24,9 +24,8 @@ dsh plugin --profile <profile> add dsh-plugin-tlcomfyui
 | 需要 | ComfyUI 在跑（`autoStartComfy` 可自动拉起） | 密钥（`apiKeyEnv` 指向的环境变量，或 `~/.dsh/.credentials.yaml` 同名键，或明文 `apiKey`） |
 | 并发 | 1（显存只能跑一张） | 3（`MAX_CONCURRENT_API_JOBS`） |
 | 可控参数 | 步数 / CFG / 质量档 / 超分 / 负向词 | 模型 / 画质档 × 画幅换算尺寸（长边 `1k` 1024、`2k` 2048、`4k` 3840、`8k` 7680） |
-| 分辨率上限 | 真 4K（`2164×3848`） | 实测 **`7680×4320`（8K）**、`4096×4096`、`3840×3840` 均原样返回；`8192` 长边 600s 超时 |
-| 耗时 | 4K + 超分约 3–5 分钟 | 1K 约 15s、4K 45–75s、8K 68–170s；`apiTimeoutMs` 默认 180s，8K 建议 300s 以上 |
-| 耗时 | 4K + 超分约 3–5 分钟 | 实测 15–25 秒，超时 `apiTimeoutMs` 默认 180s |
+| 分辨率上限 | 真 4K（`2164×3848`） | 按型号：`2.6-*` 长边 3840（实测 9:16 · 4K → `2160×3840` 原样）、`2.5-*` 只认三档（超了被改成 `1254×1254`）、`8192` 长边 600s 超时 |
+| 耗时 | 4K + 超分约 3–5 分钟 | 实测 1K 15–25s、4K 40–75s；超时 `apiTimeoutMs` 默认 180s |
 
 面板第一行是引擎分段控件（本地 / API）。切到 API 时：ComfyUI 状态胶囊降级为「不可用」，
 步数滑杆与强度选择被一行「尺寸按画幅自动计算」替代，模型下拉出现；切回本地时原位恢复。
@@ -37,25 +36,39 @@ dsh plugin --profile <profile> add dsh-plugin-tlcomfyui
 这类失败直接再点一次「生成」通常就能成功——耗时逼近超时线的档位建议先降到 4K。
 ### API 引擎怎么拿 4K / 8K
 
-**结论：画质档选 4K / 8K 直接要。** 插件按「长边取档 × 画幅比例」算请求尺寸（`1k` 1024 / `2k` 2048 / `4k` 3840 / `8k` 7680，16 对齐，超 `8192` 才截断），
-上游原样给回来。实测（读回 PNG/JPEG 头里的真实宽高，全部是路由内的 6 个模型）：
+**先看型号，再看档位。** `gpt-image` 系列不是一个尺寸规格：`-2.5` 那一代（`gpt-image-2.5` / `gpt-image-2.5-flare` / `gpt-image-2.5-sunburst`）网关**只认三档** `1024x1024` / `1024x1536` / `1536x1024`，
+给别的尺寸会被静默改成 `1254x1254`；`-2.6` 那一代原样接收任意尺寸（长边到 3840）。
+插件按「长边取档 × 画幅比例，16 对齐」算请求尺寸（`1k` 1024 / `2k` 2048 / `4k` 3840 / `8k` 7680，超 `8192` 才截断），
+然后按型号能力决定「原样发」还是「换型 / 降档」。
 
-| 模型 | 请求 | 实回 | 大小 | 耗时 |
-|---|---|---|---|---|
-| `gpt-image-2.5-sunburst` | `7680x4320` | `7680x4320` | 24.8 MB | 68.1 s |
-| `gpt-image-2.5-sunburst` | `8192x4608` | — | — | 600 s 超时 |
-| `gpt-image-2.5-sunburst` | `4096x4096` | `4096x4096` | 18.17 MB | 72.1 s |
-| `gpt-image-2.6-sunburst` | `3840x3840` | `3840x3840` | 17.53 MB | 58.5 s |
-| `gpt-image-2.6-flare` | `3840x2160` | `3840x2160` | 10.66 MB | 43.3 s |
-| `gpt-image-2` | `3840x2160` | `3840x2160` | 11.07 MB | 73.4 s |
-| `gpt-image-2.5` | `3840x2160` | `3840x2160` | 9.94 MB | 55.5 s |
-| `gpt-image-2.5-flare` | `3840x2160` | `3840x2160` | 11.52 MB | 47.3 s |
-| `gpt-image-2.6-sunburst` | `2048x2048` | `2048x2048` | 4.03 MB | 32.0 s |
+实测（读回 PNG 头里的真实宽高，2026-12-14 在路由内复测）：
 
-两个坑：
+| 模型 | 请求 | 实回 | 结论 |
+|---|---|---|---|
+| `gpt-image-2.6-flare` | `2160x3840`（9:16 · 4K） | `2160x3840` | 40 s，10.9 MB，**原样兑现** |
+| `gpt-image-2.6-sunburst` | `3840x3840` | `3840x3840` | 58.5 s，17.53 MB |
+| `gpt-image-2.6-sunburst` | `2048x2048` | `2048x2048` | 32.0 s，4.03 MB |
+| `gpt-image-2` | `3840x2160` | `3840x2160` | 73.4 s，11.07 MB |
+| `gpt-image-2.5-flare` | `2160x3840` | `1254x1254` | **比例被吃掉**，长边只有 1536 档 |
+| `gpt-image-2.5-flare` | `1024x1536` | `1024x1536` | 三档内，正常 |
+| `gpt-image-2.5-sunburst` | `8192x4608` | — | 600 s 超时（三档之外，先改尺寸也没用） |
+| 任意 `gpt-image` | `1024x1024` | `1254x1254` | 上游把 1K 方图超分了 |
 
-- **只有 `1024x1024` 会被改写**：上游把它超分成 `1254x1254`。要正方 1K 就选 2K（`2048x2048`），别用 1K 档。
-- **8K 只有 API 引擎给得起**：本机 6 GB 显存跑不动 7680 长边，本地引擎收到 8K 档直接 400（「8K 仅 API 引擎支持」）。
+**所以插件默认做两件事，出图后再对一次账：**
+
+1. **自动换型**（`apiAutoModelUpgrade`，默认 `true`）。选中的是 `-2.5` 那代、而请求尺寸超出三档时，
+   后端自动换到同族 `-2.6`（`gpt-image-2.5-flare → gpt-image-2.6-flare`，`-sunburst` 同理），尺寸原样发。
+   `/paint` 回包、job、`.meta.json` 三处都会写 `degraded.reason`，面板出一张提示卡并给「换 xxx」一键切模型。
+2. **降档兜底**。没有同族可换、型号又是三档制时，才把尺寸压到合法档（比例尽量保住），同样记 `degraded`。
+
+出图后还会用真实宽高算一次 `sizeFidelity`：完全一致 → 记 `matched`（该型号标 `free`）；
+尺寸不同但比例对 → `ratio-kept`；比例偏差 >4% → `aspect-lost`，并把该型号锁成 `trio`（以后不再尝试大尺寸）。
+
+两个坑（仍然成立）：
+
+- **`1024x1024` 会被改写成 `1254x1254`**：要正方 1K 就选 2K（`2048x2048`）。
+- **8K 只有 API 引擎给得起，而且只有愿意接的型号**：本机 6 GB 显存跑不动 7680 长边，本地引擎收到 8K 档直接 400。
+  `gpt-image-2.5-*` 一律拒绝 8K；`2.6` 实测长边到 3840。
 
 尺寸给到位之后，剩下的只有「细节」问题 —— 需要更高的清晰度时还有三条路：
 
@@ -79,8 +92,8 @@ API 网关只用 OpenAI 兼容的图片接口，响应里的 `b64_json` 落盘�
 
 网关**没有**尺寸元数据可用：`GET /v1/models` 只回 `id / object / created / owned_by / supported_endpoint_types`，`GET /v1/models/<id>` 直接 `model_not_found`。所以能力表是三层叠加：
 
-1. **内置实测表**（`src/providers.ts` 的 `MODEL_CAP_SEEDS`）：`gpt-image-2.5-sunburst` → 7680 长边（实测 7680×4320 成功，68 s / 24.8 MB），`2.6-flare` / `2.6-sunburst` / `2.5` / `2.5-flare` / `2` → 3840，`gpt-image-1` → 1792，`grok-imagine-image` → 2816，`flux-3-image` → 上游拒绝。
-2. **运行期学习**：每次 API 出图成功，把「请求尺寸 → 实回尺寸」写进 `<outputDir>/.model-caps.json`（`{version:1, models:{<model>:{maxWidth,maxHeight,seen[≤8],updatedAt}}}`），相同模型取历史最大值，不会把已知上限改小。
+1. **内置实测表**（`src/providers.ts` 的 `MODEL_CAP_SEEDS`，每条带 `sizeMode`）：`2.6-flare` / `2.6-sunburst` → 3840 长边、`free`（任意尺寸）；`gpt-image-2.5` / `2.5-flare` / `2.5-sunburst` → `trio`（只认 1024x1024 / 1024x1536 / 1536x1024）；`gpt-image-1` → `trio`；`gpt-image-2` / `grok-imagine-image` / `flux-3-image` → 未知，靠运行期学习。曾经记过的「2.5-sunburst 7680×4320 成功」是早批网关的行为，现已复测否掉，别再引用。
+2. **运行期学习**：每次 API 出图成功，把「请求尺寸 → 实回尺寸」写进 `<outputDir>/.model-caps.json`（`{version:1, models:{<model>:{maxWidth,maxHeight,sizeMode,seen[≤8],updatedAt}}}`），相同模型取历史最大值；但 `sizeMode: 'trio'` 一旦学到就锁死，不会因为网关某次宽松就退回 `free`。
 3. **未知模型**：显示「未知（未实测）」，允许请求但不承诺 8K。
 
 要精确拿到某个陌生模型的上限，只有一条路：真跑一张并读回 PNG 头。最小成本做法是让提示词极短、尺寸取 256 长边（约 ¥0.0x/张），插件会在出图后自动记进上面的能力表。
@@ -92,8 +105,8 @@ API 网关只用 OpenAI 兼容的图片接口，响应里的 `b64_json` 落盘�
 tlcomfyui:
   apiBaseUrl: https://your-gateway/v1
   apiKeyEnv: MY_IMAGE_KEY
-  apiModels: gpt-image-2.5-flare,gpt-image-2
-  defaultApiModel: gpt-image-2.5-flare
+  apiModels: gpt-image-2.6-flare,gpt-image-2
+  defaultApiModel: gpt-image-2.6-flare
 ```
 
 密钥解析顺序：`apiKey`（明文，不推荐）→ `apiKeyEnv` 指定的环境变量 → `~/.dsh/.credentials.yaml` 同名键。
@@ -190,7 +203,7 @@ ComfyUI 侧：`baseUrl` `outputDir` `defaultAspectRatio` `defaultQuality` `megap
 `steps` `cfg` `samplerName` `scheduler` `upscale` `upscaleModel` `unetName` `clipName` `vaeName`
 `filenamePrefix` `comfyInstallPath` `autoStartComfy` `stopComfyOnExit` `comfyExtraArgs` `timeoutMs` `pollMs`
 
-API 侧：`apiBaseUrl` `apiKeyEnv` `apiKey` `apiModels` `defaultApiModel` `apiTimeoutMs`
+API 侧：`apiBaseUrl` `apiKeyEnv` `apiKey` `apiModels` `defaultApiModel` `apiTimeoutMs` `apiAutoModelUpgrade`
 
 通用：`defaultNegative` `optimizeProvider` `optimizeModel`
 

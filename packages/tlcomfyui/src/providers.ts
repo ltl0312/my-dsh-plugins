@@ -26,6 +26,15 @@ export interface ProviderEntry {
   source: string
 }
 
+/**
+ * 网关对 `size` 的承认模式，实测得来（见 api-engine.ts 的 sizeMode 说明）：
+ *   free —— 传什么尺寸就回什么尺寸（只受长边硬边界约束）
+ *   trio —— 只承认 OpenAI 三档（1024×1024 / 1024×1536 / 1536×1024），
+ *           其余尺寸被网关**静默夹成 1254×1254**，画幅也一起丢
+ *   unknown —— 没实测过，按 free 发，出图后由 canvas 记录纠正
+ */
+export type SizeMode = 'free' | 'trio' | 'unknown'
+
 export interface ProviderModel {
   id: string
   label: string
@@ -35,30 +44,69 @@ export interface ProviderModel {
   maxEdge?: number
   /** 是否值得一试点 8K 档 */
   supports8k: boolean
+  /** 尺寸承认模式：trio 时前端必须提示「出不了你要的像素」 */
+  sizeMode: SizeMode
 }
 
-/** 已知尺寸能力的种子表：全部来自本项目实测，未列出的模型标「未知」。 */
-export const MODEL_CAP_SEEDS: Array<{ prefix: string; maxEdge?: number; capText: string }> = [
-  { prefix: 'gpt-image-2.5-sunburst', maxEdge: 7680, capText: '实测 7680×4320 成功（68s）' },
-  { prefix: 'gpt-image-2.6-sunburst', maxEdge: 3840, capText: '实测 3840×3840 成功' },
-  { prefix: 'gpt-image-2.5-flare', maxEdge: 3840, capText: '实测 3840×2160 成功' },
-  { prefix: 'gpt-image-2.6-flare', maxEdge: 3840, capText: '实测 3840×2160 成功' },
-  { prefix: 'gpt-image-2.5', maxEdge: 3840, capText: '实测 3840×2160 成功' },
-  { prefix: 'gpt-image-2', maxEdge: 3840, capText: '实测 3840×2160 成功' },
-  { prefix: 'gpt-image-1', maxEdge: 1792, capText: '仅返回 url，尺寸未知' },
-  { prefix: 'grok-imagine-image', maxEdge: 2816, capText: '实测上限 2816×1584（4.46MP）' },
-  { prefix: 'flux-3-image', maxEdge: 0, capText: '上游拒绝对话式生图（400）' },
+/**
+ * 已知尺寸能力的种子表：全部来自本项目实测，未列出的模型标「未知」。
+ *
+ * 2026-12-14 复测口径（gpt-image 提供商 https://media.a6api.net）：
+ *   2.5-sunburst / 2.5-flare：请求 2160×3840、1152×2048、1536×2688 全部回 1254×1254；
+ *     只有 1024×1024 / 1024×1536 / 1536×1024 原样返回 → 判定 trio
+ *   2.6-sunburst / 2.6-flare：2160×3840、1152×2048 原样返回 → 判定 free
+ * 结论：**同族大版本之间也不能互相继承能力**，旧种子里 2.5-sunburst 的
+ * 「7680×4320 成功（68s）」是 2026-12-06 的路由行为，现在已被网关收回。
+ */
+export const MODEL_CAP_SEEDS: Array<{ prefix: string; maxEdge?: number; capText: string; sizeMode?: SizeMode }> = [
+  { prefix: 'gpt-image-2.6-sunburst', maxEdge: 3840, sizeMode: 'free', capText: '实测 2160×3840 原样返回' },
+  { prefix: 'gpt-image-2.6-flare', maxEdge: 3840, sizeMode: 'free', capText: '实测 2160×3840 / 1152×2048 原样返回' },
+  {
+    prefix: 'gpt-image-2.5-sunburst',
+    maxEdge: 1536,
+    sizeMode: 'trio',
+    capText: '仅 1024×1024 / 1024×1536 / 1536×1024（余者被夹成 1254×1254）',
+  },
+  {
+    prefix: 'gpt-image-2.5-flare',
+    maxEdge: 1536,
+    sizeMode: 'trio',
+    capText: '仅 1024×1024 / 1024×1536 / 1536×1024（2160×3840 实测被夹成 1254×1254）',
+  },
+  { prefix: 'gpt-image-2.5', maxEdge: 1536, sizeMode: 'trio', capText: '未单独实测，按 2.5 系列 trio 处理' },
+  { prefix: 'gpt-image-2', maxEdge: 3840, sizeMode: 'unknown', capText: '实测 3840×2160 成功（2026-12-05）' },
+  { prefix: 'gpt-image-1', maxEdge: 1792, sizeMode: 'trio', capText: '仅三档合法尺寸，其余回 400' },
+  { prefix: 'grok-imagine-image', maxEdge: 2816, sizeMode: 'unknown', capText: '实测上限 2816×1584（4.46MP）' },
+  { prefix: 'flux-3-image', maxEdge: 0, sizeMode: 'unknown', capText: '上游拒绝对话式生图（400）' },
 ]
 
+/** 同族里能出大尺寸的替代型号（2.5 → 2.6），面板与请求层都用它做自动换型。 */
+export const FREE_SIZE_SIBLINGS: Record<string, string> = {
+  'gpt-image-2.5-sunburst': 'gpt-image-2.6-sunburst',
+  'gpt-image-2.5-flare': 'gpt-image-2.6-flare',
+}
+
 /** 命中种子表（按前缀从长到短匹配）。 */
-export function capForModel(model: string): { maxEdge?: number; capText: string } {
+export function capForModel(model: string): { maxEdge?: number; capText: string; sizeMode: SizeMode } {
   const ordered = [...MODEL_CAP_SEEDS].sort((a, b) => b.prefix.length - a.prefix.length)
   for (const seed of ordered) {
     if (model.toLowerCase().startsWith(seed.prefix.toLowerCase())) {
-      return { maxEdge: seed.maxEdge, capText: seed.capText }
+      return { maxEdge: seed.maxEdge, capText: seed.capText, sizeMode: seed.sizeMode ?? 'unknown' }
     }
   }
-  return { capText: '尺寸能力未知（未实测）' }
+  return { capText: '尺寸能力未知（未实测）', sizeMode: 'unknown' }
+}
+
+/** 同族可换的大尺寸型号；没有就返回 null（调用方自己决定是否降级）。 */
+export function suggestModel(model: string): string | null {
+  const exact = FREE_SIZE_SIBLINGS[model]
+  if (exact) return exact
+  const seed = capForModel(model)
+  if (seed.sizeMode === 'free') return null
+  // 兜底：把 2.5 换成 2.6 再试一次（网关同族只有这两个大版本）
+  const bumped = model.replace(/-2\.5(?=-|$)/, '-2.6')
+  if (bumped !== model) return bumped
+  return null
 }
 
 const IMAGE_ID_RE = /(gpt-image|dall-?e|imagine|flux|stable-?diffusion|sdxl|seedream|qwen-image|kolors|recraft|ideogram)/i
@@ -203,7 +251,10 @@ export function discoverProviders(options?: {
  */
 export interface CapsFile {
   version: 1
-  models: Record<string, { maxWidth: number; maxHeight: number; seen: string[]; updatedAt: string }>
+  models: Record<
+    string,
+    { maxWidth: number; maxHeight: number; seen: string[]; updatedAt: string; sizeMode?: SizeMode }
+  >
 }
 
 export function readCaps(file: string): CapsFile {
@@ -222,6 +273,7 @@ export function recordCap(
   width: number,
   height: number,
   write: (file: string, text: string) => void,
+  extra?: { sizeMode?: SizeMode },
 ): CapsFile {
   const caps = readCaps(file)
   const prev = caps.models[model]
@@ -232,6 +284,14 @@ export function recordCap(
     maxHeight: Math.max(prev?.maxHeight ?? 0, height),
     seen,
     updatedAt: new Date().toISOString(),
+    // 学到的 sizeMode 只增不减：一旦实测被夹过，就一直按 trio 对待（网关只会收紧，不会放宽）
+    ...(extra?.sizeMode === 'trio' || prev?.sizeMode === 'trio'
+      ? { sizeMode: 'trio' as SizeMode }
+      : extra?.sizeMode
+        ? { sizeMode: extra.sizeMode }
+        : prev?.sizeMode
+          ? { sizeMode: prev.sizeMode }
+          : {}),
   }
   try {
     write(file, `${JSON.stringify(caps, null, 2)}\n`)
@@ -241,16 +301,29 @@ export function recordCap(
   return caps
 }
 
-/** 把缓存里的实测结果叠加到种子表文案上。 */
-export function capTextFor(model: string, caps?: CapsFile | null): { maxEdge?: number; capText: string; supports8k: boolean } {
+/**
+ * 尺寸能力：种子表 ⊕ 实测缓存。
+ *
+ * `sizeMode` 以「实测 > 种子」为准，且 trio 一旦学到就锁死（见 recordCap）；
+ * `maxEdge` 在 trio 模式下压到 1536 —— 面板据此把 4K/8K 档标成不可用，
+ * 免得用户又选 2160×3840 拿到 1254×1254。
+ */
+export function capTextFor(
+  model: string,
+  caps?: CapsFile | null,
+): { maxEdge?: number; capText: string; supports8k: boolean; sizeMode: SizeMode } {
   const seed = capForModel(model)
   const learned = caps?.models?.[model]
   const learnedEdge = learned ? Math.max(learned.maxWidth, learned.maxHeight) : 0
-  const maxEdge = Math.max(seed.maxEdge ?? 0, learnedEdge) || undefined
+  const sizeMode: SizeMode = learned?.sizeMode === 'trio' ? 'trio' : seed.sizeMode
+  const naiveEdge = Math.max(seed.maxEdge ?? 0, learnedEdge) || undefined
+  const maxEdge = sizeMode === 'trio' ? Math.min(naiveEdge ?? 1536, 1536) : naiveEdge
   let capText = seed.capText
-  if (learned && learnedEdge > 0) {
+  if (sizeMode === 'trio') {
+    capText = seed.sizeMode === 'trio' ? seed.capText : '实测被网关夹成 1254×1254，只认三档尺寸'
+  } else if (learned && learnedEdge > 0) {
     capText = `已实测 ${learned.maxWidth}×${learned.maxHeight}`
   }
   if (seed.maxEdge === 0) capText = seed.capText
-  return { maxEdge, capText, supports8k: (maxEdge ?? 0) >= 7680 }
+  return { maxEdge, capText, supports8k: sizeMode !== 'trio' && (maxEdge ?? 0) >= 7680, sizeMode }
 }

@@ -26,13 +26,23 @@ import {
   editViaApi,
   QUALITY_LONG_EDGE,
   generateViaApi,
+  legalSizeFor,
   parseModels,
   resolveApiKey,
+  sizeFidelity,
   sizeForRatio,
 } from './api-engine.js'
 import type { ComfyState } from './comfyui-process.js'
 import { optimizePrompt, type LlmLike } from './optimize.js'
-import { capTextFor, discoverProviders, looksLikeImageModel, pickImageModels, readCaps, recordCap } from './providers.js'
+import {
+  capTextFor,
+  discoverProviders,
+  looksLikeImageModel,
+  pickImageModels,
+  readCaps,
+  recordCap,
+  suggestModel,
+} from './providers.js'
 import type { ProviderEntry } from './providers.js'
 import { runPaint } from './pipeline.js'
 import { watchProgress, type ProgressSnapshot } from './progress.js'
@@ -131,6 +141,18 @@ type JobState = 'queued' | 'running' | 'done' | 'failed'
 
 type EngineKind = 'comfy' | 'api'
 
+/**
+ * 一次请求里发生的「能力降级」：用户选的尺寸/型号没被网关满足。
+ * 面板据此把状态条染成告警色并说清「选的是 X，实际出的是 Y，为什么」。
+ */
+interface JobDegrade {
+  requestedModel: string
+  usedModel: string
+  requestedSize: string
+  sentSize: string
+  reason: string
+}
+
 interface Job {
   id: string
   /** 哪个引擎跑出来的：本地 ComfyUI / 云端 API */
@@ -143,8 +165,12 @@ interface Job {
   progress: ProgressSnapshot
   /** API 引擎实际用的模型、画质档与请求尺寸（本地任务为空） */
   apiModel?: string
+  /** 用户按画幅+画质算出来的目标尺寸（降级前的愿望） */
+  requestedSize?: string
+  /** 真正发给网关的尺寸（trio 型模型会退到三档） */
   size?: string
   quality?: string
+  degrade?: JobDegrade
   result?: Record<string, unknown>
   error?: { code: string; message: string; detail?: string; hint?: string }
 }
@@ -548,6 +574,46 @@ export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps)
       typeof body.quality === 'string' && body.quality.trim() ? body.quality.trim().toLowerCase() : config.defaultQuality
     const target = sizeForRatio(ratio, quality, requested)
 
+    // ── 尺寸对账（发请求之前）──────────────────────────────────────────
+    // 网关实测：gpt-image-2.5-* 只认 1024×1024 / 1024×1536 / 1536×1024，
+    // 别的尺寸会被**静默换成 1254×1254**（画幅也一起丢）。所以这里先问能力表：
+    //   ① 同族有能出大尺寸的型号（2.5 → 2.6）→ 自动换型，用户拿到他选的那张；
+    //   ② 换不了 → 退到最接近的合法档，保住画幅，把降级写进 job/meta/面板。
+    let useModel = requested
+    let sentSize = target.size
+    let degrade: JobDegrade | undefined
+    const capsNow = readCaps(capsFile())
+    if (config.apiAutoModelUpgrade !== false) {
+      const cap = capTextFor(requested, capsNow)
+      if (cap.sizeMode === 'trio') {
+        const sibling = suggestModel(requested)
+        if (sibling && (models.length === 0 || models.includes(sibling))) {
+          useModel = sibling
+          degrade = {
+            requestedModel: requested,
+            usedModel: sibling,
+            requestedSize: target.size,
+            sentSize: target.size,
+            reason: `${requested} 只认三档尺寸（长边 1536），已自动改用同族 ${sibling} 出 ${target.size}`,
+          }
+        }
+      }
+    }
+    if (!degrade) {
+      const cap = capTextFor(useModel, capsNow)
+      const legal = legalSizeFor(ratio)
+      if (cap.sizeMode === 'trio' && legal.size !== target.size) {
+        sentSize = legal.size
+        degrade = {
+          requestedModel: useModel,
+          usedModel: useModel,
+          requestedSize: target.size,
+          sentSize: legal.size,
+          reason: `${useModel} 只认 1024×1024 / 1024×1536 / 1536×1024，已按 ${ratio} 画幅退到 ${legal.size}`,
+        }
+      }
+    }
+
     const job: Job = {
       id: randomUUID(),
       engine: 'api',
@@ -555,9 +621,11 @@ export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps)
       startedAt: Date.now(),
       prompt,
       aspectRatio: ratio,
-      apiModel: requested,
-      size: target.size,
+      apiModel: useModel,
+      requestedSize: target.size,
+      size: sentSize,
       quality,
+      ...(degrade ? { degrade } : {}),
       progress: { phase: 'queued', value: 0, max: 0, node: 'api' },
     }
     jobs.set(job.id, job)
@@ -565,7 +633,9 @@ export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps)
 
     const controller = new AbortController()
     controllers.set(job.id, controller)
-    deps.log(`[tlcomfyui] API 生图 ${job.id} model=${requested} size=${target.size} prompt=${prompt.slice(0, 60)}`)
+    deps.log(
+      `[tlcomfyui] API 生图 ${job.id} model=${useModel}${useModel === requested ? '' : `（原选 ${requested}）`} size=${sentSize}${sentSize === target.size ? '' : `（目标 ${target.size}）`} prompt=${prompt.slice(0, 60)}`,
+    )
 
     void (async () => {
       job.state = 'running'
@@ -574,12 +644,24 @@ export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps)
         const image = await generateViaApi({
           baseUrl,
           apiKey: key.key as string,
-          model: requested,
+          model: useModel,
           prompt,
-          size: target.size,
+          size: sentSize,
           timeoutMs: config.apiTimeoutMs,
           signal: controller.signal,
         })
+        // 出图后对账：网关是否真给了我们要的尺寸（决定要不要把这个型号记成 trio）
+        const fidelity = sizeFidelity(target.size, { width: image.width, height: image.height })
+        if (fidelity.status === 'aspect-lost' && !degrade) {
+          degrade = {
+            requestedModel: useModel,
+            usedModel: useModel,
+            requestedSize: target.size,
+            sentSize,
+            reason: `网关把 ${sentSize} 换成了 ${image.width}×${image.height}（画幅丢失 ${fidelity.deviationPct}%）：该型号只认三档尺寸`,
+          }
+          job.degrade = degrade
+        }
         const ext = image.mimeType === 'image/jpeg' ? '.jpg' : image.mimeType === 'image/webp' ? '.webp' : '.png'
         const file = `${config.filenamePrefix}_api_${stamp()}_${Math.random().toString(36).slice(2, 6)}${ext}`
         const outPath = path.join(config.outputDir, file)
@@ -598,12 +680,14 @@ export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps)
               ratioLabel: ratio,
               size: image.size,
               requestedSize: target.size,
+              sentSize,
               width: image.width,
               height: image.height,
               cfg: null,
               quality,
               elapsedMs: image.elapsedMs,
               seed: null,
+              ...(degrade ? { degraded: degrade } : {}),
               createdAt: new Date().toISOString(),
             },
             null,
@@ -612,7 +696,16 @@ export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps)
         ).catch(() => undefined)
 
         try {
-          recordCap(capsFile(), requested, image.width, image.height, (target, text) => writeFileSync(target, text, 'utf8'))
+          // 学到的东西比尺寸更值钱：trio 一旦确认就写死，下次不再浪费一次出图
+          const learnedMode = fidelity.status === 'aspect-lost' ? 'trio' : fidelity.status === 'matched' ? 'free' : undefined
+          recordCap(
+            capsFile(),
+            useModel,
+            image.width,
+            image.height,
+            (file, text) => writeFileSync(file, text, 'utf8'),
+            learnedMode ? { sizeMode: learnedMode } : undefined,
+          )
         } catch {
           /* 能力缓存只是提示，写不了不影响出图 */
         }
@@ -638,10 +731,13 @@ export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps)
           cfg: null,
           megapixels: null,
           upscaled: false,
-          warnings: target.note ? [target.note] : [],
+          requestedSize: target.size,
+          sentSize,
+          ...(degrade ? { degraded: degrade } : {}),
+          warnings: [...(target.note ? [target.note] : []), ...(degrade ? [degrade.reason] : [])],
         }
         deps.log(
-          `[tlcomfyui] API 生图完成 ${job.id} → ${file} (${image.width}x${image.height}, ${Math.round(image.elapsedMs / 1000)}s)`,
+          `[tlcomfyui] API 生图完成 ${job.id} → ${file} (${image.width}x${image.height}, ${Math.round(image.elapsedMs / 1000)}s)${degrade ? ` ⚠ ${degrade.reason}` : ''}`,
         )
       } catch (error) {
         job.state = 'failed'
@@ -655,7 +751,19 @@ export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps)
       }
     })()
 
-    return { status: 200, body: { id: job.id, state: job.state, engine: 'api', model: requested, size: target.size } }
+    return {
+      status: 200,
+      body: {
+        id: job.id,
+        state: job.state,
+        engine: 'api',
+        model: useModel,
+        requestedModel: requested,
+        requestedSize: target.size,
+        size: sentSize,
+        ...(degrade ? { degraded: degrade } : {}),
+      },
+    }
   }
 
   // ── 回收站（软删除）────────────────────────────────────────────────────
@@ -1298,6 +1406,7 @@ export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps)
                     capText: cap.capText,
                     maxEdge: cap.maxEdge ?? null,
                     supports8k: cap.supports8k,
+                    sizeMode: cap.sizeMode,
                   }
                 }),
               }
@@ -1354,7 +1463,7 @@ export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps)
           total: Array.isArray((payload as { data?: unknown[] } | null)?.data) ? (payload as { data: unknown[] }).data.length : 0,
           models: ids.map((id) => {
             const cap = capTextFor(id, caps)
-            return { id, label: id, capText: cap.capText, maxEdge: cap.maxEdge ?? null, supports8k: cap.supports8k }
+            return { id, label: id, capText: cap.capText, maxEdge: cap.maxEdge ?? null, supports8k: cap.supports8k, sizeMode: cap.sizeMode }
           }),
         })
       } catch (error) {
@@ -1365,7 +1474,7 @@ export function registerCanvasRoutes(webServer: WebServerLike, deps: CanvasDeps)
           error: error instanceof Error ? error.message : String(error),
           models: providerModels(providerId).map((id) => {
             const cap = capTextFor(id, caps)
-            return { id, label: id, capText: cap.capText, maxEdge: cap.maxEdge ?? null, supports8k: cap.supports8k }
+            return { id, label: id, capText: cap.capText, maxEdge: cap.maxEdge ?? null, supports8k: cap.supports8k, sizeMode: cap.sizeMode }
           }),
         })
       }

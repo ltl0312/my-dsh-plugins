@@ -112,6 +112,8 @@ export interface PluginConfig {
   apiModels?: string
   /** 面板默认选中的生图模型 */
   defaultApiModel?: string
+  /** 型号出不了目标尺寸时，是否自动换到同族大尺寸型号（gpt-image 2.5 → 2.6），默认 true */
+  apiAutoModelUpgrade?: boolean
   /** 单次 API 生图超时（毫秒） */
   apiTimeoutMs?: number
 }
@@ -187,7 +189,12 @@ export const Config: Schema<PluginConfig> = Schema.object({
   apiModels: Schema.string()
     .default('gpt-image-2.6-flare,gpt-image-2.5-flare,gpt-image-2.5,gpt-image-2.6-sunburst,gpt-image-2.5-sunburst,gpt-image-2')
     .description('生图模型清单（逗号分隔，面板下拉按此顺序展示）'),
-  defaultApiModel: Schema.string().default('gpt-image-2.5-flare').description('面板默认选中的 API 生图模型'),
+  defaultApiModel: Schema.string().default('gpt-image-2.6-flare').description('面板默认选中的 API 生图模型'),
+  apiAutoModelUpgrade: Schema.boolean()
+    .default(true)
+    .description(
+      '选中的型号出不了目标尺寸时（如 gpt-image-2.5-* 只认三档），自动改用同族能出大图的型号（2.5 → 2.6）并在面板说明；关掉则退到三档并只告警',
+    ),
   apiTimeoutMs: Schema.number()
     .default(180_000)
     .description('单次 API 生图超时（毫秒）；实测 40~90 秒出图，默认 180s'),
@@ -294,7 +301,8 @@ export function resolveConfig(raw: PluginConfig | undefined): ResolvedConfig {
     apiKeyEnv: text(input.apiKeyEnv, 'GPT_IMAGE_API_KEY'),
     apiKey: typeof input.apiKey === 'string' ? input.apiKey.trim() : '',
     apiModels: text(input.apiModels, 'gpt-image-2.6-flare,gpt-image-2.5-flare,gpt-image-2.5,gpt-image-2.6-sunburst,gpt-image-2.5-sunburst,gpt-image-2'),
-    defaultApiModel: text(input.defaultApiModel, 'gpt-image-2.5-flare'),
+    defaultApiModel: text(input.defaultApiModel, 'gpt-image-2.6-flare'),
+    apiAutoModelUpgrade: input.apiAutoModelUpgrade !== false,
     apiTimeoutMs: Math.round(clamp(input.apiTimeoutMs ?? 600_000, 10_000, 900_000, 600_000)),
   }
 }

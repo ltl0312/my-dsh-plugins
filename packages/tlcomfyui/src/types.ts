@@ -94,6 +94,8 @@ export interface ResolvedConfig {
   apiModels: string
   /** 面板默认选中的生图模型 */
   defaultApiModel: string
+  /** 型号出不了目标尺寸时是否自动换到同族大尺寸型号（默认 true） */
+  apiAutoModelUpgrade: boolean
   /** 单次 API 生图超时（毫秒） */
   apiTimeoutMs: number
 }

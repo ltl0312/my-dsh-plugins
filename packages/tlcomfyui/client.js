@@ -2638,16 +2638,20 @@ window.__ModuleLoader__.load({
                   className: 'tlc-size-hint',
                   title:
                     '长边取画质档（1K 1024 / 2K 2048 / 4K 3840 / 8K 7680），另一边按画幅比例换算；' +
-                    '实测 7680×4320 原样可出，只有超过 8192 才会等比截断',
+                    '超过 8192 才会等比截断。2.5 系列网关只认 1024×1024 / 1024×1536 / 1536×1024，' +
+                    '其余尺寸会被换成 1254×1254 —— 出图前会自动改用同族 2.6 型号',
                 },
                 (() => {
                   const target = apiTargetSize(effectiveRatio, quality)
-                  const capNote = activeCap && activeCap.supports8k ? ' · 该模型可 8K' : activeCap && typeof activeCap.maxEdge === 'number' && activeCap.maxEdge > 0 ? ' · 该模型 ≤' + activeCap.maxEdge : ''
-                  return (
-                    '将请求 ' + target.text +
-                    (target.clamped ? ' · 已按 8192 上限截断' : target.longEdge >= 7680 ? ' · 实测可出' : '') +
-                    capNote
-                  )
+                  const trio = activeCap && activeCap.sizeMode === 'trio'
+                  const capNote = trio
+                    ? ' · 该型号只出 1536 长边'
+                    : activeCap && activeCap.supports8k
+                      ? ' · 该模型可 8K'
+                      : activeCap && typeof activeCap.maxEdge === 'number' && activeCap.maxEdge > 0
+                        ? ' · 该模型 ≤' + activeCap.maxEdge
+                        : ''
+                  return '将请求 ' + target.text + (target.clamped ? ' · 已按 8192 上限截断' : '') + capNote
                 })(),
               )
             : null,
@@ -4288,6 +4292,8 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
           capText: String((model && model.capText) || ''),
           maxEdge: typeof (model && model.maxEdge) === 'number' ? model.maxEdge : 0,
           supports8k: Boolean(model && model.supports8k),
+          // trio：网关只认 1024×1024 / 1024×1536 / 1536×1024，别的尺寸会被换成 1254×1254（画幅也丢）
+          sizeMode: String((model && model.sizeMode) || 'unknown'),
         }
       }
 
@@ -4514,6 +4520,9 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
                     ratio: String(result.ratioLabel || prev.ratio || ''),
                     quality: prev.quality,
                     revisedPrompt: String(result.revisedPrompt || ''),
+                    requestedSize: String(result.requestedSize || ''),
+                    sentSize: String(result.sentSize || ''),
+                    degraded: result.degraded && result.degraded.reason ? String(result.degraded.reason) : '',
                   },
                   ...prev.results,
                 ].slice(0, MAX_RESULTS),
@@ -4606,6 +4615,9 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
           error: '',
           errorRetryable: false,
           optimizeNote: '',
+          // 上一次的降级说明属于上一次的请求，新的一次请求开始时清掉
+          degradeNote: '',
+          degradeFix: null,
           lastRequest: { prompt, negative: negative || '', ratio, quality, provider, model, source: opts.source || '' },
         })
         try {
@@ -4639,10 +4651,13 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
             return
           }
           if (!res.ok || !data || !data.id) throw new Error(errorTextOf(data, res))
+          const degraded = data && data.degraded
           store.patch(key, {
             submitting: false,
             error: '',
             errorRetryable: false,
+            degradeNote: degraded && degraded.reason ? String(degraded.reason) : '',
+            degradeFix: degraded && degraded.requestedModel && degraded.usedModel ? { from: String(degraded.requestedModel), to: String(degraded.usedModel) } : null,
             job: { id: String(data.id), state: String(data.state || 'queued'), progress: 0, elapsedMs: 0, error: null },
           })
           pollJob(key)
@@ -4805,6 +4820,7 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
   .tlcx-btn-primary:hover:not(:disabled){border-color:var(--dsw-alias-brand-primary)}
   .tlcx-hint{font-size:11px;color:var(--dsw-alias-label-secondary)}
   .tlcx-error{color:var(--dsw-alias-state-error-primary)}
+  .tlcx-warn{color:var(--dsw-alias-state-warning-primary,#c98a1b)}
   .tlcx-view{position:relative;display:flex;justify-content:center;border-radius:10px;overflow:hidden;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2)}
   .tlcx-image{display:block;max-width:100%;max-height:420px;object-fit:contain}
   .tlcx-meta{display:flex;gap:10px;flex-wrap:wrap;font-size:11px;color:var(--dsw-alias-label-secondary)}
@@ -5453,6 +5469,27 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
             )
           : null
 
+        // 能力降级说明：用户选的尺寸/型号没被网关满足时，把「选了什么、实际是什么、为什么」写在卡片里
+        const degradeCard = state.degradeNote
+          ? h(
+              'div',
+              { className: 'tlcx-row', key: 'degrade' },
+              h('span', { className: 'tlcx-hint tlcx-warn' }, state.degradeNote),
+              state.degradeFix && state.degradeFix.to && state.degradeFix.to !== state.modelId
+                ? h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'tlcx-btn',
+                      title: '把模型换成能出这个尺寸的同族型号',
+                      onClick: () => actions.selectModel(key, state.providerId, state.degradeFix.to),
+                    },
+                    '换 ' + state.degradeFix.to,
+                  )
+                : null,
+            )
+          : null
+
         const resultCard = active
           ? h(
               'div',
@@ -5565,6 +5602,7 @@ body[data-ds-dark-theme] .tlc-root{--tlc-base:#151517}
           ),
           progressCard,
           errorCard,
+          degradeCard,
           resultCard,
         )
       }

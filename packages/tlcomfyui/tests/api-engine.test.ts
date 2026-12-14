@@ -9,6 +9,9 @@ import {
   QUALITY_LONG_EDGE,
   generateViaApi,
   parseModels,
+  legalSizeFor,
+  parseRatio,
+  sizeFidelity,
   sizeForRatio,
 } from '../src/api-engine.js'
 
@@ -95,5 +98,39 @@ describe('generateViaApi 的错误归类', () => {
       server.closeAllConnections?.()
       server.close()
     }
+  })
+})
+
+describe('legalSizeFor（trio 型模型的三档合法尺寸）', () => {
+  it('9:16 退到 1024x1536，16:9 退到 1536x1024，1:1 走 1024', () => {
+    expect(legalSizeFor('9:16')).toMatchObject({ size: '1024x1536', orientation: 'portrait' })
+    expect(legalSizeFor('3:4')).toMatchObject({ size: '1024x1536', orientation: 'portrait' })
+    expect(legalSizeFor('16:9')).toMatchObject({ size: '1536x1024', orientation: 'landscape' })
+    expect(legalSizeFor('21:9')).toMatchObject({ size: '1536x1024', orientation: 'landscape' })
+    expect(legalSizeFor('1:1')).toMatchObject({ size: '1024x1024', orientation: 'square' })
+  })
+
+  it('解析不出来的画幅按 1:1', () => {
+    expect(parseRatio('随便写')).toBe(1)
+    expect(parseRatio('9x16')).toBeCloseTo(9 / 16, 5)
+    expect(parseRatio('16/9')).toBeCloseTo(16 / 9, 5)
+  })
+})
+
+describe('sizeFidelity（请求尺寸 vs 实际出图尺寸）', () => {
+  it('2160x3840 请求、2160x3840 实得 → matched', () => {
+    expect(sizeFidelity('2160x3840', { width: 2160, height: 3840 })).toMatchObject({ status: 'matched', deviationPct: 0 })
+  })
+
+  it('2160x3840 请求、1254x1254 实得 → aspect-lost（网关换了张图）', () => {
+    const fid = sizeFidelity('2160x3840', { width: 1254, height: 1254 })
+    expect(fid.status).toBe('aspect-lost')
+    expect(fid.deviationPct).toBeGreaterThan(50)
+  })
+
+  it('2160x3840 请求、1080x1920 实得 → ratio-kept（画幅对，像素少）', () => {
+    const fid = sizeFidelity('2160x3840', { width: 1080, height: 1920 })
+    expect(fid.status).toBe('ratio-kept')
+    expect(fid.areaRatio).toBeCloseTo(0.25, 2)
   })
 })

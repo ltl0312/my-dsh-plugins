@@ -12,6 +12,7 @@ import {
   pickImageModels,
   readCaps,
   recordCap,
+  suggestModel,
 } from '../src/providers.js'
 
 const PROFILE = `llm:
@@ -115,9 +116,13 @@ describe('pickImageModels', () => {
 
 describe('尺寸能力表', () => {
   it('实测过的模型给出具体上限，未测的标未知', () => {
+    // 2026-12-14 复测：2.5-sunburst 已退化成三档（1536 长边），旧的 7680 记录作废
     const strong = capForModel('gpt-image-2.5-sunburst')
-    expect(strong.maxEdge).toBe(7680)
-    expect(strong.capText).toContain('7680')
+    expect(strong.maxEdge).toBe(1536)
+    expect(strong.capText).toContain('1024×1536')
+    const free = capForModel('gpt-image-2.6-sunburst')
+    expect(free.maxEdge).toBe(3840)
+    expect(free.sizeMode).toBe('free')
     const grok = capForModel('grok-imagine-image')
     expect(grok.maxEdge).toBe(2816)
     const unknown = capForModel('seedream-x')
@@ -145,9 +150,43 @@ describe('尺寸能力表', () => {
   it('learned 不会把已知上限压小', () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'tlcomfyui-caps2-'))
     const file = path.join(dir, '.model-caps.json')
+    // trio 型号：实测再大也只记到 1536，且不给 8K（网关只认三档，记大了就是骗人）
     recordCap(file, 'gpt-image-2.5-sunburst', 1024, 1024, (target, text) => writeFileSync(target, text, 'utf8'))
     const merged = capTextFor('gpt-image-2.5-sunburst', readCaps(file))
-    expect(merged.maxEdge).toBe(7680)
-    expect(merged.supports8k).toBe(true)
+    expect(merged.maxEdge).toBe(1536)
+    expect(merged.supports8k).toBe(false)
+  })
+})
+
+describe('sizeMode：网关尺寸承认模式', () => {
+  it('2.5 系列判 trio，2.6 系列判 free（2026-12-14 实测）', () => {
+    expect(capForModel('gpt-image-2.5-sunburst').sizeMode).toBe('trio')
+    expect(capForModel('gpt-image-2.5-flare').sizeMode).toBe('trio')
+    expect(capForModel('gpt-image-2.6-sunburst').sizeMode).toBe('free')
+    expect(capForModel('gpt-image-2.6-flare').sizeMode).toBe('free')
+  })
+
+  it('trio 型号的 maxEdge 压到 1536、不给 8K', () => {
+    const cap = capTextFor('gpt-image-2.5-sunburst', null)
+    expect(cap.maxEdge).toBe(1536)
+    expect(cap.supports8k).toBe(false)
+  })
+
+  it('同族换型：2.5 → 2.6，已经 free 的型号不再换', () => {
+    expect(suggestModel('gpt-image-2.5-sunburst')).toBe('gpt-image-2.6-sunburst')
+    expect(suggestModel('gpt-image-2.5-flare')).toBe('gpt-image-2.6-flare')
+    expect(suggestModel('gpt-image-2.6-flare')).toBeNull()
+  })
+
+  it('实测被夹过就记成 trio 并锁死（不会因为后来出小图又被改回 free）', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'tlcomfyui-caps-'))
+    const file = path.join(dir, 'caps.json')
+    writeFileSync(file, JSON.stringify({ version: 1, models: {} }))
+    const write = (target: string, text: string) => writeFileSync(target, text)
+    recordCap(file, 'gpt-image-2.6-flare', 1254, 1254, write, { sizeMode: 'trio' })
+    expect(readCaps(file).models['gpt-image-2.6-flare'].sizeMode).toBe('trio')
+    recordCap(file, 'gpt-image-2.6-flare', 1024, 1024, write, { sizeMode: 'free' })
+    expect(readCaps(file).models['gpt-image-2.6-flare'].sizeMode).toBe('trio')
+    expect(capTextFor('gpt-image-2.6-flare', readCaps(file)).sizeMode).toBe('trio')
   })
 })

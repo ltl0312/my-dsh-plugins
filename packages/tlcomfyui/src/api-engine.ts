@@ -68,8 +68,67 @@ export const MIN_API_EDGE = 256
 /** 面板提示用的实测事实（只用于文案，不参与任何夹取） */
 export const API_MODEL_NOTES = [
   { prefix: 'grok-imagine-image', note: '实测上限 2816×1584（4.46MP）' },
-  { prefix: 'gpt-image', note: '实测 3840×2160 / 4096×4096 原样返回' },
 ]
+
+/**
+ * 网关承认的合法尺寸。
+ *
+ * 2026-12-14 实测（https://media.a6api.net，gpt-image-2.5-*）：
+ *   1024×1024 / 1024×1536 / 1536×1024 → 原样返回
+ *   1152×2048、1536×2688、2160×3840 → **一律回 1254×1254**（1.57MP 方块，画幅也丢了）
+ * 也就是说这类型号事实上退化成 OpenAI 三档；请求别的尺寸不是"被缩"，是"被换成另一张图"。
+ * 2.6-* 实测仍按请求尺寸出图（2160×3840 原样）。
+ */
+export const API_LEGAL_SIZES = {
+  square: { width: 1024, height: 1024 },
+  portrait: { width: 1024, height: 1536 },
+  landscape: { width: 1536, height: 1024 },
+} as const
+
+/** `9:16` / `9x16` / `16/9` → 宽高比数值；解析不出来按 1:1 */
+export function parseRatio(ratio: string): number {
+  const match = /^\s*(\d+(?:\.\d+)?)\s*[:x×/]\s*(\d+(?:\.\d+)?)\s*$/.exec(String(ratio || ''))
+  if (!match) return 1
+  const w = Number(match[1])
+  const h = Number(match[2])
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return 1
+  return w / h
+}
+
+/** 画幅 → 三档合法尺寸里最接近的那一档（trio 型模型专用） */
+export function legalSizeFor(ratio: string): { width: number; height: number; size: string; orientation: 'portrait' | 'square' | 'landscape' } {
+  const value = parseRatio(ratio)
+  const orientation = value > 1.02 ? 'landscape' : value < 0.98 ? 'portrait' : 'square'
+  const pick = API_LEGAL_SIZES[orientation]
+  return { width: pick.width, height: pick.height, size: `${pick.width}x${pick.height}`, orientation }
+}
+
+export type SizeFidelity = 'matched' | 'ratio-kept' | 'aspect-lost'
+
+/**
+ * 请求尺寸 vs 实际出图尺寸的对账。
+ *
+ *   matched     —— 实际与请求一致（±1px）：模型 free 出图，能力缓存可记 free
+ *   ratio-kept  —— 画幅对、像素少了（长边被夹）：可接受，但要在面板说明
+ *   aspect-lost —— 画幅都被换掉了（trio 型模型收到非法尺寸）：必须记 trio 并告警
+ */
+export function sizeFidelity(
+  wanted: string,
+  actual: { width: number; height: number },
+): { status: SizeFidelity; wantedAspect: number; actualAspect: number; deviationPct: number; areaRatio: number } {
+  const [wantedW, wantedH] = String(wanted || '').split('x').map((part) => Number(part))
+  const wantedAspect = wantedW > 0 && wantedH > 0 ? wantedW / wantedH : 1
+  const actualAspect = actual.height > 0 ? actual.width / actual.height : 1
+  const deviation = Math.abs(actualAspect - wantedAspect) / wantedAspect
+  const deviationPct = Math.round(deviation * 1000) / 10
+  const wantedArea = wantedW > 0 && wantedH > 0 ? wantedW * wantedH : 0
+  const areaRatio = wantedArea > 0 ? (actual.width * actual.height) / wantedArea : 1
+  let status: SizeFidelity = 'matched'
+  if (Math.abs(actual.width - wantedW) > 1 || Math.abs(actual.height - wantedH) > 1) {
+    status = deviation > 0.04 ? 'aspect-lost' : 'ratio-kept'
+  }
+  return { status, wantedAspect, actualAspect, deviationPct, areaRatio: Math.round(areaRatio * 100) / 100 }
+}
 
 function snapEdge(value: number): number {
   return Math.max(MIN_API_EDGE, Math.round(value / 16) * 16)
@@ -84,13 +143,7 @@ export function sizeForRatio(
   quality = '2k',
   model?: string,
 ): { width: number; height: number; size: string; note?: string } {
-  const match = /^\s*(\d+(?:\.\d+)?)\s*[:x×/]\s*(\d+(?:\.\d+)?)\s*$/.exec(String(ratio || ''))
-  let value = 1
-  if (match) {
-    const w = Number(match[1])
-    const h = Number(match[2])
-    if (Number.isFinite(w) && Number.isFinite(h) && h > 0 && w > 0) value = w / h
-  }
+  const value = parseRatio(ratio)
   const wanted = String(quality || '').toLowerCase().replace(/\s+/g, '')
   const tier = ['8k', '4k', '2k', '1k'].find((key) => wanted.includes(key)) || '2k'
   const longEdge = QUALITY_LONG_EDGE[tier] ?? QUALITY_LONG_EDGE['2k']

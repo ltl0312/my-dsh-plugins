@@ -162,3 +162,7 @@ vite.config.ts.timestamp-*
 .backup-tlmemory/
 .pkg-out/
 *.bak-*
+
+# 探测用的临时密钥/快照，禁止入库
+.probe-key.txt
+*.probe-key.txt
