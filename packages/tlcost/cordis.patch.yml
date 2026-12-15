@@ -1,0 +1,15 @@
+# dsh-plugin-tlcost bundle declaration: mount the input-cost attribution tools
+# plus the loopback report endpoint into the host composite.
+#
+# 配置方式（二选一）：
+#   1. 宿主 GUI：Settings > 插件 > 插件配置 > tlcost
+#   2. 在 profile 补丁层里按 id 覆盖：
+#        - id: dsh-plugin-tlcost
+#          config:
+#            days: 7
+#            serverPort: 4893
+#
+# serverPort 设 0 关闭面板端点（CLI 与工具不受影响）。
+- insert:
+    - id: dsh-plugin-tlcost
+      name: dsh-plugin-tlcost

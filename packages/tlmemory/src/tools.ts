@@ -24,7 +24,9 @@ import type { MemoryDB } from "./db.js";
 import type { ConsolidateReport } from './consolidator.js'
 import { expandQueryCandidates } from "./query-expand.js";
 import { isPartition } from "./partition.js";
+import { rebuildVectorIndex, vectorIndexStats } from "./reindex.js";
 import type { MemoryNode, SearchResult } from "./types.js";
+import { getProvider, getReadyProvider, notifyVectorIndexRebuilt } from "./vector-provider.js";
 
 /** MCP 规范文本内容块（与 dsh-llm 的 TextBlock 逐字段一致） */
 export interface ToolTextBlock {
@@ -491,6 +493,72 @@ export function registerMemoryTools(
   });
 
   /**
+   * 向量索引重建工具。
+   *
+   * 为什么是「工具」而不是「启动时自动跑」：首次全量要给 1,400+ 条断言各算一次
+   * embedding（实测 ~40s），放在插件 apply 里会拖慢整个宿主启动；而模型侧本来
+   * 就要在装好模型后显式做一次，与其偷偷跑不如让它可见、可重跑、可解释。
+   * 之后每次只需增量（hash 未变的行直接跳过），第二次调用通常是 0 条。
+   */
+  const unregisterReindex = ctx.tools.register({
+    name: "tlmemory_reindex",
+    description:
+      "重建长期记忆的向量索引（node_vec）：把可召回的记忆叶子批量嵌入并做 int8 量化入库。" +
+      "默认增量（内容未变的条目跳过）；提供方不可用时如实报原因，不影响 FTS 检索",
+    parameters: {
+      type: "object",
+      properties: {
+        force: {
+          type: "boolean",
+          description: "忽略内容 hash，全部重算（换了模型或怀疑索引损坏时使用）",
+        },
+        batch_size: {
+          type: "number",
+          description: "每批嵌入条数，默认 64；侧车偶发超时时可调小",
+        },
+      },
+    },
+    output: toolOutput(),
+    async execute(args: { force?: boolean; batch_size?: number }, _exec?: unknown) {
+      const registration = getReadyProvider();
+      if (!registration) {
+        const status = getProvider()?.provider.status();
+        const reason = status
+          ? `提供方状态：${status.state}${status.detail ? `（${status.detail}）` : ""}`
+          : "未注册任何向量提供方（tlembed 插件未启用或未加载）";
+        // 契约 A：失败也要给信封，且必须说清「FTS 没受影响」——
+        // 否则模型会以为记忆系统整体坏了，进而放弃召回。
+        return toToolResult(
+          `向量索引未重建：${reason}。\nFTS 检索不受影响，tlmemory_query 仍可正常工作。`,
+        );
+      }
+
+      const provider = registration.provider;
+      const report = await rebuildVectorIndex(db, {
+        modelId: provider.modelId,
+        dim: provider.dim,
+        force: args.force === true,
+        batchSize: Number.isFinite(args.batch_size) ? Math.max(1, Number(args.batch_size)) : undefined,
+        embed: (texts) => provider.embed(texts),
+      });
+      // 只清了缓存，下一次召回才会用新向量；漏掉这一步会表现为「重建成功但没效果」
+      notifyVectorIndexRebuilt();
+
+      const stats = vectorIndexStats(db, provider.modelId);
+      const lines = [
+        `向量索引重建完成：${provider.modelId}（${provider.dim} 维，int8 量化）`,
+        `可召回叶子 ${report.total} 条 → 新算 ${report.embedded} / 跳过 ${report.skipped}（内容未变）`,
+        `清理孤儿行 ${report.pruned}，清理其它模型残留 ${report.droppedModels}`,
+        `覆盖率 ${(stats.coverage * 100).toFixed(1)}%（${stats.rows}/${stats.expected}），耗时 ${report.elapsedMs} ms`,
+      ];
+      if (report.failedBatches > 0) {
+        lines.push(`有 ${report.failedBatches} 个批次失败（侧车抖动或超时），建议再跑一次增量以补齐。`);
+      }
+      return toToolResult(lines.join("\n"));
+    },
+  });
+
+  /**
    * v0.6.11 受控删除工具（用户诉求：错误的记忆必须能删掉）。
    *
    * 删除能力此前只存在于看板（MemoryTree.vue 的删除按钮 + window.confirm），
@@ -745,5 +813,6 @@ export function registerMemoryTools(
     unregisterQuery();
     unregisterDelete();
     unregisterConsolidate();
+    unregisterReindex();
   };
 }

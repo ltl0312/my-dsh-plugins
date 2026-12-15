@@ -26,6 +26,7 @@ import {
   type PanelSnapshot,
   type SettingsTransport,
 } from './settings-logic.js'
+import { tlSettingsTabs } from './settings-tab.js'
 
 /** 词典命名空间（与插槽注册里的 locale 字段一致） */
 export const SETTINGS_LOCALE_NS = 'settings.tlmemory'
@@ -415,20 +416,29 @@ export function registerSettingsSection(ctx: Context): () => void {
     }),
   )
 
+  // 交给合流中心（packages/tlsettings）：中心在装时这里只贡献一个页签，
+  // 中心不在装时 mountOwnSection 仍然把独立栏目挂回去，单独安装不退化。
   disposers.push(
-    ctx.slots.inject('settings.section', () =>
-      ctx.slots.register(
-        {
-          name: 'settings.section',
-          id: SETTINGS_SECTION_ID,
-          order: SETTINGS_SECTION_ORDER,
-          label: () => t('nav'),
-          locale: SETTINGS_LOCALE_NS,
-          inject: () => ({ controller, t }),
-        },
-        TlmemorySettingsSection,
-      ),
-    ),
+    tlSettingsTabs.publish({
+      id: SETTINGS_SECTION_ID,
+      order: SETTINGS_SECTION_ORDER,
+      label: () => t('nav'),
+      render: () => React.createElement(TlmemorySettingsSection, { controller, t }),
+      mountOwnSection: () =>
+        ctx.slots.inject('settings.section', () =>
+          ctx.slots.register(
+            {
+              name: 'settings.section',
+              id: SETTINGS_SECTION_ID,
+              order: SETTINGS_SECTION_ORDER,
+              label: () => t('nav'),
+              locale: SETTINGS_LOCALE_NS,
+              inject: () => ({ controller, t }),
+            },
+            TlmemorySettingsSection,
+          ),
+        ),
+    }),
   )
 
   const dispose = (): void => {

@@ -1,0 +1,27 @@
+# dsh-plugin-tlembed bundle declaration: mount the local embedding sidecar into
+# the host composite. 被列进 profile 的 dsh.profile.bundles 即激活本文件，
+# 因此**不需要**在 profile 的 cordis.patch.yml 里再写挂载条目。
+#
+# 它做什么：拉起一个只绑 127.0.0.1 的 Python 侧车（onnxruntime + bge-small-zh-v1.5
+# int8），向 dsh-plugin-tlmemory 注册一个「向量提供方」，让 tlmemory 的召回从
+# 「FTS 字面匹配」变成「FTS + 向量」的混合通道。
+#
+# 三条前提（缺一条都只降级、不报错）：
+#   1. dsh-plugin-tlmemory 同时启用 —— 向量通道是它的附加通道，本包不自己召回；
+#   2. 本机有 python（3.10+）且装了 onnxruntime / numpy / tokenizers；
+#   3. 模型目录存在（默认 C:\Models\bge-small-zh-v1.5，见 sidecar/README 的下载命令）。
+# 任何一条不满足时：侧车状态显示为 missing-model / failed，tlmemory 继续用 FTS 跑，
+# 系统提示词与召回结果与装本插件之前**完全一致**。
+#
+# 配置方式（三选一）：
+#   1. 宿主 GUI：Settings > Plugins > Plugin configuration > tlembed
+#   2. 在自己的 profile 补丁层里按 id 覆盖：
+#        - id: dsh-plugin-tlembed
+#          config:
+#            mode: hybrid
+#            modelDir: 'C:\Models\bge-small-zh-v1.5'
+#            pythonPath: python
+#   3. 完全不配：默认 enabled=true / mode=hybrid / modelDir=C:\Models\bge-small-zh-v1.5。
+- insert:
+    - id: dsh-plugin-tlembed
+      name: dsh-plugin-tlembed

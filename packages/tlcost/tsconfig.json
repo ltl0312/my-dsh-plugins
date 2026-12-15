@@ -1,0 +1,15 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "declaration": true,
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "outDir": "./dist"
+  },
+  "include": ["src/**/*"],
+  "// exclude": "src/client 是浏览器半边（JSX + DOM），由 tsconfig.client.json 单独检查；tsup 只从 src/index.ts 与 src/cli.ts 打服务端产物",
+  "exclude": ["node_modules", "dist", "src/client"]
+}

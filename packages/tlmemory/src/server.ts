@@ -21,6 +21,10 @@ import { WebSocketServer, WebSocket } from 'ws'
 import type { MemoryDB } from './db.js'
 import type { ProjectSummary } from './types.js'
 import { loadWorkspaceRegistry, type WorkspaceRegistry } from './workspaces.js'
+// 向量通道的两个只读事实来源：槽位里的提供方（tlembed 注册）与索引覆盖率。
+// 都是同步读，不进热点路径 —— 只有 /api/vector 被看板轮询时才走一次。
+import { getProvider } from './vector-provider.js'
+import { vectorIndexStats } from './reindex.js'
 
 /** 宿主当前所在工程的身份（由装配层注入，用于 /api/projects 标记默认选中项） */
 export interface CurrentProject {
@@ -504,6 +508,44 @@ export class MemoryServer {
       // 确认占用者是否为前序 tlmemory 同名进程。
       if (req.method === 'GET' && pathname === '/api/health') {
         this.sendJson(res, 200, { ok: true, service: 'tlmemory' })
+        return
+      }
+
+      // 向量通道状态（提供方由 tlembed 插件注册）：「记忆看板」的语义召回卡片读这一条。
+      // 三条约束：
+      //   1. 只读 —— 侧车的 spawn / 重启 / 重建索引由 tlembed 与设置面板管，
+      //      看板不许顺着一个 GET 远程点火（那会把「打开面板」变成一次体重级副作用）；
+      //   2. 未安装 tlembed 时回 `{installed:false}` 而不是 404 —— 看板要据此渲染「未启用」，
+      //      404 会被前端当成「服务异常」；
+      //   3. 任何一层读失败都降级成 `state:'failed'` / `index:null`，绝不让看板白屏。
+      if (req.method === 'GET' && pathname === '/api/vector') {
+        const registration = getProvider()
+        if (registration === null) {
+          this.sendJson(res, 200, { ok: true, installed: false })
+          return
+        }
+        const provider = registration.provider
+        let status: Record<string, unknown>
+        try {
+          status = provider.status() as unknown as Record<string, unknown>
+        } catch {
+          status = { state: 'failed', detail: '提供方状态读取失败' }
+        }
+        let index: unknown = null
+        try {
+          index = vectorIndexStats(this.db, provider.modelId)
+        } catch {
+          index = null
+        }
+        this.sendJson(res, 200, {
+          ok: true,
+          installed: true,
+          mode: registration.mode,
+          topK: registration.topK,
+          minScore: registration.minScore,
+          provider: { id: provider.id, modelId: provider.modelId, dim: provider.dim, ...status },
+          index,
+        })
         return
       }
 

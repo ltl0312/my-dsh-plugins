@@ -20,6 +20,9 @@ import { MemoryCompactor } from './compactor.js'
 import { MemoryConsolidator } from './consolidator.js'
 import { registerMemoryTools } from './tools.js'
 import { MemoryRecallEngine } from './recall.js'
+import { VectorChannel } from './vector-channel.js'
+import { getReadyProvider, notifyVectorIndexRebuilt, onVectorIndexRebuilt, setReindexHandler } from './vector-provider.js'
+import { rebuildVectorIndex, vectorIndexStats } from './reindex.js'
 import { MemoryServer } from './server.js'
 import { TurnTracker } from './turn-tracker.js'
 import { loadWorkspaceRegistry, projectScopeOf, type WorkspaceRegistry } from './workspaces.js'
@@ -77,6 +80,24 @@ export { Config } from './config.js'
 
 export const name = 'tlmemory'
 export const inject = ['tools', 'llm', 'systemPrompt', 'webServer']
+
+/**
+ * 对外重建入口（供 tlembed 的「重建索引」按钮使用）。
+ *
+ * 为什么不做成工具：工具只能由模型调用；浏览器的设置面板碰不到工具。
+ * 为什么不让 tlembed 自己重建：`node_vec` 属于 tlmemory 的库，索引口径（embeddingText
+ * 拼法、content_hash、孤儿行清理）必须只有一份实现，否则两张索引表迟早对不上。
+ * 因此 tlembed 只负责「把请求写进配置 → 宿主重启 → 调这里」，重建逻辑留在本文件。
+ */
+let activeReindexer: ((force?: boolean) => Promise<string>) | undefined
+
+/** 重建向量索引。未激活/无提供方时返回一句人话，不抛错（FTS 始终可用）。 */
+export async function requestReindex(force = false): Promise<string> {
+  if (activeReindexer === undefined) {
+    return 'tlmemory 未激活，向量索引未重建（FTS 检索不受影响）'
+  }
+  return activeReindexer(force)
+}
 
 /** 工程身份三元组：不可读的 scope 哈希 + 可读工程名 + 物理根目录 */
 export interface ProjectIdentity {
@@ -227,6 +248,82 @@ export function apply(ctx: Context, config: Config): () => void {
   const db = new MemoryDB(dbFile)
   const recallEngine = new MemoryRecallEngine(db)
   const turnTracker = new TurnTracker()
+
+  // 把重建能力挂到模块级入口（见文件上方 requestReindex 的说明）。
+  // 每次申请重新计算，绝不缓存「提供方」快照：侧车空闲退出后会自动重启，
+  // 缓存旧 provider 只会拿到一个 already-stopped 的壳。
+  activeReindexer = async (force = false): Promise<string> => {
+    // getReadyProvider() 返回的是**注册项**（provider + 通道模式 + topK/minScore），
+    // 不是 provider 本身：modelId/dim/embed 都在它下面。
+    const registration = getReadyProvider()
+    const provider = registration?.provider
+    if (provider === undefined) {
+      return '向量提供方未就绪，向量索引未重建（FTS 检索不受影响）'
+    }
+    const startedAt = Date.now()
+    const report = await rebuildVectorIndex(db, {
+      modelId: provider.modelId,
+      dim: provider.dim,
+      force,
+      batchSize: 64,
+      embed: (texts) => provider.embed(texts),
+    })
+    notifyVectorIndexRebuilt()
+    const stats = vectorIndexStats(db, provider.modelId)
+    return [
+      `向量索引已重建：可召回叶子 ${report.total} 条 → 新算 ${report.embedded} / 跳过 ${report.skipped}`,
+      `覆盖率 ${(stats.coverage * 100).toFixed(1)}%（${stats.rows}/${stats.expected}），耗时 ${Date.now() - startedAt}ms`,
+    ].join('\n')
+  }
+
+  // 同一份实现也挂到 globalThis 槽位上：tlembed 可能解析不到本包的模块导出
+  // （各自 node_modules），槽位是两条路径唯一共用的一处。
+  setReindexHandler(activeReindexer)
+
+  // ── 混合召回（可选通道）────────────────────────────────────────────────
+  // 设计约束（见 doc/plans/2026-11-05-tlembed.md）：
+  //   1. 提示词切片必须同步 —— 所以 user/message 里先算 FTS 并立刻写好文本；
+  //   2. 向量通道是异步的（侧车 HTTP），只能在 system-prompt/assemble 这个
+  //      **可 await 的 waterfall** 里等，预算 150ms，超时就保持 FTS 结果；
+  //   3. 提供方不在就整条路径不进入，行为与今天的 tlmemory 逐字节一致。
+  const SECTION_NAME = 'tlmemory:injected-context'
+  /** 向量结果等待预算：超过它宁可用 FTS，也不能让首字延迟变差 */
+  const HYBRID_PROMPT_BUDGET_MS = 150
+
+  let hybridChannel: VectorChannel | null = null
+  let hybridChannelKey = ''
+  /** 本轮的混合召回任务；resolve 为 null 表示「本轮没有可用结果」 */
+  let pendingHybrid: Promise<{ text: string; memories: SearchResult[] } | null> | null = null
+  /** 轮次代号：上一轮的 pending 结果绝不允许渗进下一轮的提示词 */
+  let hybridGeneration = 0
+
+  /**
+   * 取当前可用的向量通道。提供方是**运行时**出现的（tlembed 可能比 tlmemory
+   * 晚加载，也可能被热禁用），因此每次召回都重读槽位，绝不缓存注册对象本身 ——
+   * 只缓存由它派生出来的、带 int8 行缓存的 `VectorChannel`。
+   */
+  function currentVectorChannel(): VectorChannel | null {
+    const registration = getReadyProvider()
+    if (!registration) {
+      hybridChannel = null
+      hybridChannelKey = ''
+      return null
+    }
+    if (registration.mode !== 'hybrid' && registration.mode !== 'vec') return null
+    const key = `${registration.provider.id}:${registration.provider.modelId}:${registration.provider.dim}`
+    if (!hybridChannel || hybridChannelKey !== key) {
+      hybridChannel = new VectorChannel(db.vectors, registration.provider)
+      hybridChannelKey = key
+    }
+    return hybridChannel
+  }
+
+  // 重建索引后立刻让行缓存失效，否则接下来 60 秒仍在用旧向量（假成功）
+  const unregisterRebuildHook = onVectorIndexRebuilt(() => {
+    hybridChannel?.invalidate()
+    pendingHybrid = null
+  })
+
   const extractor = new MemoryExtractor(ctx, db, () => readConfig().requireReview === true)
   // M3 异步 compaction：强化衰减（确定性）+ 矛盾检测（LLM 成本按批摊薄），
   // 在提炼链尾部串行执行，绝不与提炼并行、绝不阻塞会话流
@@ -474,6 +571,53 @@ export function apply(ctx: Context, config: Config): () => void {
       text: () => activePromptSectionText,
     } as any) ?? (() => {})
 
+  /**
+   * 混合召回的结果回填点。
+   *
+   * 为什么不直接在 section.text 里等：宿主对该切片是**同步**调用（见
+   * dsh-system-prompt 的 assemble），返回 Promise 会把 "[object Promise]" 塞进提示词。
+   * `system-prompt/assemble` 是宿主唯一一个 await 得到的钩子，且拿到的是
+   * 已解析成普通对象的 `assembly`，因此在这里 `await` 有预算的混合结果并改写
+   * 那一条 section 的文本 —— 既不动宿主契约，也不改变切片顺序。
+   */
+  // `system-prompt/assemble` 由 @deepseek-ai/cordis 的 Events 声明表提供，而本包
+  // 编译期解析的是公共 cordis 的类型名 —— 事件名不在同一张表里，必须显式转型。
+  const onEvent = ctx.on as unknown as (
+    name: string,
+    listener: (...args: any[]) => any,
+  ) => () => void
+
+  const unregisterAssembleHook =
+    typeof ctx.on === 'function'
+      ? onEvent('system-prompt/assemble', async (assembly: any, _context: unknown, next: () => Promise<any>) => {
+          let downstream: any
+          try {
+            downstream = await next()
+          } catch (err) {
+            // 下游抛错与我们无关，交回宿主处理（这里只保证不吞掉别人的错误语义）
+            throw err
+          }
+          try {
+            const pending = pendingHybrid
+            if (!pending || !downstream || !Array.isArray(downstream.sections)) return downstream
+            const settled = await Promise.race([
+              pending,
+              new Promise<null>((resolve) => setTimeout(() => resolve(null), HYBRID_PROMPT_BUDGET_MS)),
+            ])
+            if (!settled || !settled.text) return downstream
+            return {
+              ...downstream,
+              sections: downstream.sections.map((section: any) =>
+                section?.name === SECTION_NAME ? { ...section, text: settled.text } : section,
+              ),
+            }
+          } catch {
+            // 任何形态异常都退回下游原值：提示词宁可少一条向量结果，也不能整轮失败
+            return downstream
+          }
+        })
+      : () => {}
+
   // v0.6.6 作用域动态感知：工具执行时按宿主 exec 上下文携带的 session 解析工程作用域；
   // 无会话线索时先取进程级身份（合法才用），孤儿进程目录一律降级白名单首位合法工作区
   // —— 严禁以 process.cwd()（如用户主目录）直接建工程，杜绝 ZhuanZ 幽灵工程再生。
@@ -562,6 +706,17 @@ export function apply(ctx: Context, config: Config): () => void {
   // 根上下文监听器观察全部会话；易失监听抛错会被宿主隔离，但本插件仍采用
   // 防御式读取 + 双保险 try-catch，保证事件热路径零异常上抛。
   const unregisterSessionEvent = ctx.on('session/event', (session, event) => {
+    // 热路径早退：本插件只消费这四类事件，其余（step/*、tool/*、诊断日志）
+    // 连 resolveSessionScope 都不该跑 —— 它挂在根上下文上，看得到全部会话的全部事件。
+    const eventType = (event as { type?: string } | undefined)?.type
+    if (
+      eventType !== 'user/message' &&
+      eventType !== 'assistant/message' &&
+      eventType !== 'turn/start' &&
+      eventType !== 'turn/end'
+    ) {
+      return
+    }
     try {
       // P1-5：按会话解析工程作用域（多 workspace 宿主下记忆归属不再错账）
       const sessionScope = resolveSessionScope(session)
@@ -589,13 +744,35 @@ export function apply(ctx: Context, config: Config): () => void {
         turnTracker.addUserMessage(userMsg.content, userMsg.source?.kind)
 
         if (text) {
-          activeRecalledMemories = recallEngine.recall(
-            text,
-            sessionScope,
-            readConfig().maxRecallCount ?? 5,
-          )
+          const maxCount = readConfig().maxRecallCount ?? 5
+          activeRecalledMemories = recallEngine.recall(text, sessionScope, maxCount)
           activePromptSectionText = recallEngine.formatPromptBlock(activeRecalledMemories)
           server.broadcastHits(sessionScope, activeRecalledMemories.map((m) => m.id))
+
+          // 向量通道在后台同时启动，结果由 system-prompt/assemble 带预算取用。
+          // feedback: false —— 上面那次同步 FTS 召回已经写过 reinforce/markInjected，
+          // 融合路径再写一次会让同一轮给候选加两次分（自我强化偏差）。
+          const channel = currentVectorChannel()
+          const generation = ++hybridGeneration
+          pendingHybrid = channel
+            ? recallEngine
+                .recallHybrid(text, sessionScope, maxCount, { channel, feedback: false })
+                .then((outcome) => {
+                  if (generation !== hybridGeneration) return null
+                  if (outcome.results.length === 0) return null
+                  activeRecalledMemories = outcome.results
+                  const block = recallEngine.formatPromptBlock(outcome.results)
+                  if (outcome.channel === 'hybrid') {
+                    server.broadcastHits(sessionScope, outcome.results.map((m) => m.id))
+                  }
+                  return { text: block, memories: outcome.results }
+                })
+                .catch((err) => {
+                  // 侧车抖动/降级：本轮就停在 FTS 结果上，绝不阻塞、绝不空切片
+                  ctx.logger?.warn?.('[tlmemory] 混合召回失败，本轮沿用 FTS 结果:', err)
+                  return null
+                })
+            : null
         }
       }
 
@@ -605,6 +782,10 @@ export function apply(ctx: Context, config: Config): () => void {
         const item = turnTracker.endTurn(turnEnd.turn, turnEnd.reason.kind)
         // 清空注入缓存，避免上一轮记忆残留进下一轮提示词
         activePromptSectionText = ''
+        // 同时在途的混合召回作废（代号自增），并丢掉已完成的句柄：
+        // 否则下一轮 assemble 可能读到上一轮的向量结果。
+        hybridGeneration += 1
+        pendingHybrid = null
 
         if (item && (readConfig().enableAutoReflection ?? true) && shouldConsolidate(item)) {
           // 主响应流已完成结算，进入后台执行：M2 干活信号门控通过后
@@ -628,8 +809,12 @@ export function apply(ctx: Context, config: Config): () => void {
     // P2-4：先中止在途提炼任务（60s 超时控制器 + 显式 abort），db.close 推迟到
     // 提炼链收尾之后 —— 避免 close 后仍触发写入报错。
     disposed = true
+    activeReindexer = undefined
+    setReindexHandler(undefined)
     activeExtractionAbort?.abort()
     unregisterSection()
+    unregisterAssembleHook()
+    unregisterRebuildHook()
     unregisterTools()
     unregisterSessionEvent()
     disposeHealthRoute()
@@ -643,14 +828,3 @@ export function apply(ctx: Context, config: Config): () => void {
       })
   }
 }
-    // 热路径早退：本插件只消费这四类事件，其余（step/*、tool/*、诊断日志）
-    // 连 resolveSessionScope 都不该跑 —— 它挂在根上下文上，看得到全部会话的全部事件。
-    const eventType = (event as { type?: string } | undefined)?.type
-    if (
-      eventType !== 'user/message' &&
-      eventType !== 'assistant/message' &&
-      eventType !== 'turn/start' &&
-      eventType !== 'turn/end'
-    ) {
-      return
-    }

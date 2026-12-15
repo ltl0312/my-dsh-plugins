@@ -15,6 +15,7 @@ import { createTranslator, detectLang, translate } from './i18n.js'
 import type { Lang } from './i18n.js'
 import type { ClientContextLike } from './host.js'
 import { ensureClientStyles, removeClientStyles } from './styles.js'
+import { tlSettingsTabs } from './settings-tab.js'
 
 /**
  * 注入的宿主服务名。
@@ -87,17 +88,26 @@ export function apply(ctx: ClientContextLike): void {
   try {
     // `label` 传 thunk：`settings.section` 的契约是注册者自己负责在语言变化时给出
     // 新文案（shell 不订阅 locale），thunk 每次读取都重新求值正好满足。
-    slots.inject('settings.section', () =>
-      slots.register(
-        {
-          name: 'settings.section',
-          id: 'tlnotify',
-          order: 60,
-          label: () => translate(detectLang(), 'nav'),
-        },
-        Section,
-      ),
-    )
+    // 合流中心（packages/tlsettings）在装时这里只贡献一个页签，栏位由中心统一承载；
+    // 中心不在装时 mountOwnSection 把独立栏目挂回去。
+    tlSettingsTabs.publish({
+      id: 'tlnotify',
+      order: 60,
+      label: () => translate(detectLang(), 'nav'),
+      render: () => <Section />,
+      mountOwnSection: () =>
+        slots.inject('settings.section', () =>
+          slots.register(
+            {
+              name: 'settings.section',
+              id: 'tlnotify',
+              order: 60,
+              label: () => translate(detectLang(), 'nav'),
+            },
+            Section,
+          ),
+        ) as unknown as (() => void) | undefined,
+    })
   } catch (error) {
     warn(ctx, 'tlnotify: 注册设置页失败。', error)
   }

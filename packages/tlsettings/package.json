@@ -1,0 +1,90 @@
+{
+  "name": "dsh-plugin-tlsettings",
+  "version": "0.1.1",
+  "license": "MIT",
+  "description": "One settings section for all TL plugins: a tabbed hub that claims the settings.section entries published by tlmemory / tlsearch / tlembed / tlcost / tlrp / tlnotify and shows them as tabs instead of six separate sidebar rows",
+  "type": "module",
+  "packageManager": "pnpm@12.4.2",
+  "devEngines": {
+    "packageManager": {
+      "name": "pnpm",
+      "onFail": "error"
+    }
+  },
+  "engines": {
+    "node": ">=20",
+    "dsh": ">=0.2.1-rc.2 <0.4.0"
+  },
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    },
+    "./client": "./web/client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "web/client.js",
+    "cordis.patch.yml"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-settings"
+      ],
+      "external": [
+        "react"
+      ]
+    }
+  },
+  "scripts": {
+    "build": "tsup && node scripts/build-client.mjs",
+    "build:client": "node scripts/build-client.mjs",
+    "dev": "tsup --watch",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.client.json",
+    "test": "vitest run"
+  },
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "cordis",
+    "plugin",
+    "settings",
+    "settings-section",
+    "hub",
+    "tabs"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ltl0312/my-dsh-plugins.git",
+    "directory": "packages/tlsettings"
+  },
+  "bugs": {
+    "url": "https://github.com/ltl0312/my-dsh-plugins/issues"
+  },
+  "homepage": "https://github.com/ltl0312/my-dsh-plugins/tree/main/packages/tlsettings#readme",
+  "peerDependencies": {
+    "cordis": "^3.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/react": "^18.3.31",
+    "cordis": "^3.0.0",
+    "esbuild": "^0.27.7",
+    "react": "^18.3.1",
+    "tsup": "^8.0.0",
+    "typescript": "^5.0.0",
+    "vitest": "^3.2.7"
+  }
+}

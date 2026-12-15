@@ -5,6 +5,19 @@
 指向包内自带的 `cordis.patch.yml`），装进 profile 即自动激活。
 各自的设计取舍、完整配置与源码结构见对应包的 README。
 
+**当前适配 DSH 0.3.0-rc.2，向下兼容 0.2.x**（`engines.dsh: ">=0.2.1-rc.2 <0.4.0"`，
+0.3.0-rc.2 与 0.2.2-rc.1 双版本真宿主加载验证）：tlcost 的三个工具补上
+`output { schema, render }` 契约（0.3.0 起缺 `output` 直接注册失败，0.2.2 也要求同一契约），
+其余插件零代码改动；13 个包全部放宽 `engines.dsh`，`dsh.client.inject` 的客户端包名在 0.3.0
+仍全部有效。详见 [`doc/dsh-0.3.0-兼容适配记录.md`](doc/dsh-0.3.0-兼容适配记录.md)。
+
+**0.2.2-rc.1 适配**（0.2.1-rc.5 与 0.2.2-rc.1 双版本真宿主加载验证）：全部 10 个包补上
+`engines.dsh`，`dsh.client.inject` 统一改成**客户端包名**（0.2.2 起 inject 的语义是
+「informational package-name dependencies」，不是客户端服务名），详见
+[`doc/dsh-0.2.2-兼容适配记录.md`](doc/dsh-0.2.2-兼容适配记录.md)。
+0.2.2 对本仓用到的接口（`ctx.tools.register` 单参调用、`slots.register`、
+`locale.register`、`system-prompt/assemble` 改写 section）全部向后兼容。
+
 **1.0.0 起适配 DSH 0.2.1-rc.2**（同时在 0.2.0-rc.2 上通过加载验证）：三个包都补上了
 `dsh.client` 客户端契约与 `external: ["react"]`，并各自在**设置页**提供一页可视化配置
 （tlmemory → 记忆、tlsearch → 联网搜索、tlnotify → 通知助手）。tlmemory 与 tlsearch
@@ -29,6 +42,8 @@
 | `dsh-plugin-tlmemory` | 1.3.0 | 无感记忆沉淀与自省管理，带一级主视口记忆看板与 SQLite FTS5 全文检索 | [`packages/tlmemory/README.md`](packages/tlmemory/README.md) |
 | `dsh-plugin-tlnotify` | 1.0.0 | 把 DSH 会话事件聚合到一个 IM 通道推到 QQ / 飞书，并且能直接回话 | [`packages/tlnotify/README.md`](packages/tlnotify/README.md) |
 | `dsh-plugin-tlsearch` | 1.0.0 | 低 Token 消耗的联网搜索，只返回清洗过的标题 / URL / 摘要 | [`packages/tlsearch/README.md`](packages/tlsearch/README.md) |
+| `dsh-plugin-tlsettings` | 0.1.0 | 把上面这些插件的设置页收成一页「TL 工具箱」，内部横向页签切换，左栏不再一排栏目 | [`packages/tlsettings/README.md`](packages/tlsettings/README.md) |
+| `dsh-plugin-tleval` | 1.0.0 | 装前体检：一个包装得上吗、每轮吃多少 token、有没有偷偷写你的目录 | [`packages/tleval/README.md`](packages/tleval/README.md) |
 
 ---
 

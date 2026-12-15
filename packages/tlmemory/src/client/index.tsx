@@ -144,6 +144,15 @@ function MemoryDashboardPanel(props: { state: PanelState }): ReactElement {
   const [health, setHealth] = React.useState<Health>('probing')
   const [frameLoaded, setFrameLoaded] = React.useState(false)
   const [reloadNonce, setReloadNonce] = React.useState(0)
+  /**
+   * 用户收起了离线提示卡。
+   *
+   * 探针只能证明「fetch 打不通」，不能证明「看板不可用」：宿主页面若跑在
+   * 非 http origin（桌面端 dsh-app://app），相对路径探针与跨源探针都会被拦，
+   * 而 iframe 的**导航**不受同源策略约束，看板照样能加载。因此提示卡只解释
+   * 状态、不拦截内容，随时可收起；探针恢复在线后自动复位。
+   */
+  const [forceOpen, setForceOpen] = React.useState(false)
   const healthRef = React.useRef<Health>('probing')
   const frameRef = React.useRef<HTMLIFrameElement | null>(null)
   const theme = useThemeMode()
@@ -214,6 +223,8 @@ function MemoryDashboardPanel(props: { state: PanelState }): ReactElement {
       setFrameLoaded(false)
       return
     }
+    // 探针恢复在线：撤掉用户先前的手动放行，回到正常探测口径。
+    setForceOpen(false)
     // 离线恢复：iframe 里可能停着上一轮的错误页，强制重载一次。
     if (wasOffline) {
       setFrameLoaded(false)
@@ -251,13 +262,24 @@ function MemoryDashboardPanel(props: { state: PanelState }): ReactElement {
     probe()
   }
 
-  const statusText = health === 'probing' ? '连接中' : health === 'online' ? '服务在线' : '服务未启动'
-  const showOverlay = health === 'offline' || !frameLoaded
+  /**
+   * 收起离线提示卡（`forceOpen` 为真）。
+   *
+   * 提示卡只是**状态说明**，不是看板的入口：iframe 始终挂载、始终可见，探针失败
+   * 只影响标题栏那颗红点与这张卡。曾经把它做成全屏遮罩并要求用户「仍然打开看板」
+   * 才放行，等于把「探针被拦」放大成「看板打不开」—— 桌面端宿主页面不在 http
+   * origin 时探针必失败，用户每次都要多点一次，还会被加载遮罩挡在真正的看板外面。
+   */
+  const dismissCard = (): void => {
+    setForceOpen(true)
+  }
 
-  const overlay = !showOverlay
+  const statusText = health === 'probing' ? '连接中' : health === 'online' ? '服务在线' : '服务未启动'
+  const showOfflineCard = health === 'offline' && !forceOpen
+
+  const overlay = !showOfflineCard
     ? null
-    : health === 'offline'
-      ? React.createElement(
+    : React.createElement(
           'div',
           { className: 'tlmemory-overlay' },
           React.createElement(
@@ -267,19 +289,18 @@ function MemoryDashboardPanel(props: { state: PanelState }): ReactElement {
             React.createElement(
               'span',
               { className: 'tlmemory-overlay-hint' },
-              `未能连接 ${DASHBOARD_ORIGIN}（同源探针 ${HOST_HEALTH_PATH} 与直连探测均失败）。请确认 DSH 宿主已启动：看板服务随宿主自动开启，端口被占用时会自动顺延；宿主未重启时新版本的同源探针不会生效。`,
+              `未能连接 ${DASHBOARD_ORIGIN}（同源探针 ${HOST_HEALTH_PATH} 与直连探测均失败）。看板服务可能确实没起来；也可能只是宿主页面不在 http origin（桌面端 dsh-app://app）导致探针被拦，此时看板本身仍然可以打开。`,
             ),
-            React.createElement('button', { type: 'button', className: 'tlmemory-retry', onClick: retry }, '重试'),
-          ),
-        )
-      : React.createElement(
-          'div',
-          { className: 'tlmemory-overlay' },
-          React.createElement(
-            'div',
-            { className: 'tlmemory-overlay-card' },
-            React.createElement('span', { className: 'tlmemory-spinner' }),
-            React.createElement('span', { className: 'tlmemory-overlay-hint' }, '正在加载记忆看板…'),
+            React.createElement(
+              'div',
+              { className: 'tlmemory-overlay-actions' },
+              React.createElement('button', { type: 'button', className: 'tlmemory-retry', onClick: retry }, '重试'),
+              React.createElement(
+                'button',
+                { type: 'button', className: 'tlmemory-retry', onClick: dismissCard },
+                '收起提示',
+              ),
+            ),
           ),
         )
 

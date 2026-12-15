@@ -266,6 +266,14 @@ html[${ACTIVE_ATTRIBUTE}]:not([data-dsh-taskboard-active]):not([data-dsh-ssh-act
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
+/* 离线卡片里的按钮组：重试 + 仍然打开看板，窄宽度下允许换行 */
+.tlmemory-overlay-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
+}
+
 /* iframe 承载区：父级已有确定高度（容器 absolute inset:0），
    因此 flex:1 + min-height:0 即可自适应，不需要任何 vh 估算。 */
 .tlmemory-body {
@@ -296,25 +304,38 @@ html[${ACTIVE_ATTRIBUTE}]:not([data-dsh-taskboard-active]):not([data-dsh-ssh-act
   color-scheme: normal;
 }
 
+/* 离线提示卡：只解释状态，不拦截内容。
+   ★ 曾经是 inset:0 的全屏遮罩 —— 桌面端宿主页面不在 http origin 时探针必失败，
+   遮罩会把已经加载好的看板整个挡在外面，用户得先点一次按钮才看得到。现在改成
+   浮在左下角的卡片：层本身 pointer-events: none（点击穿透到 iframe），只有卡片
+   可交互；看板永远可见，探针结果只影响标题栏状态点。 */
 .tlmemory-overlay {
   position: absolute;
-  inset: 0;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  text-align: center;
-  background: var(--dsw-alias-bg-base, #ffffff);
+  align-items: flex-end;
+  justify-content: flex-start;
+  padding: 0;
+  text-align: left;
+  pointer-events: none;
   color: var(--dsw-alias-label-secondary, inherit);
   font-size: 13px;
 }
 
 .tlmemory-overlay-card {
+  pointer-events: auto;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 10px;
-  max-width: 420px;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: 520px;
+  padding: 12px 14px;
+  border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.28));
+  border-radius: 12px;
+  background: var(--dsw-alias-bg-base, #ffffff);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
 }
 
 .tlmemory-overlay-title {

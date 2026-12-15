@@ -1,0 +1,98 @@
+--- .tmp/orig/package/lib/core.js	2026-10-29 11:45:48.000000000 +0800
++++ /c/Users/LTL/.dsh/profiles/desktop/node_modules/dsh-purge/lib/core.js	2026-10-29 13:39:35.189528500 +0800
+@@ -1954,7 +1954,7 @@
+     const key = path.normalize(aiBase).replace(/\\/g, "/").toLowerCase();
+     if (seen.has(key)) continue;
+     seen.add(key);
+-    await backupAll(aiBase);
++    const backup = await backupAll(aiBase); // H-FIX-F4a
+     if (settings.hooksDenyBypass === false) {
+       const restored = await restoreHookDenyForBases([aiBase]);
+       hookDenyRestoreFailed.push(...restored.failed);
+@@ -1967,6 +1967,13 @@
+       summary: summarizeApplyReport(report),
+       hostWritten: hostCleanMarkersPresent(aiBase),
+       flash: silenceCmdFlash(aiBase),
++      // H-FIX-F4b: 备份结果不再被丢弃，调用方/状态可以看到 made/errors。
++      backup: {
++        made: backup.made.length,
++        errors: backup.errors.length,
++        skippedMarked: (backup.skippedMarked || []).length,
++        errorSample: backup.errors.slice(0, 3).map(([f, e]) => [path.basename(f), String(e).slice(0, 160)]),
++      },
+     });
+   }
+   return {
+@@ -1974,6 +1981,7 @@
+     report: mergeApplyReports(hosts.map((h) => h.report)),
+     hookDenyRestoreFailed,
+     hookDenyRestoreChanged,
++    backups: hosts.map((h) => ({ aiBase: h.aiBase, ...h.backup })), // H-FIX-F4c
+   };
+ }
+ 
+@@ -6075,6 +6083,7 @@
+   const made = [];
+   const errors = [];
+   const skippedUser = [];
++  const skippedMarked = []; // H-FIX-F5a
+   for (const fp of flattenTargetPaths(files)) {
+     if (!fs.existsSync(fp)) continue;
+     // 用户 patch 层永不建 bak（#43）。
+@@ -6083,6 +6092,13 @@
+       continue;
+     }
+     const bak = fp + ".dshpurge.bak";
++    // H-FIX-F5b: 目标已是打过补丁的稿时绝不建基线，否则回滚会把"打补丁稿"盖回去。
++    try {
++      if (fs.readFileSync(fp).includes(DSH_PURGE_MARKER_NEEDLE)) {
++        skippedMarked.push(fp);
++        continue;
++      }
++    } catch { /* 读不到就走正常流程，由下面的占位/拷贝报错 */ }
+     // M36:race-free。existsSync+copyFile 之间可能被覆盖。
+     // 先用 wx 独占创建占位,成功就正式写入内容;EEXIST 代表 bak 已经存在,无需重建。
+     let placeholderFd;
+@@ -6093,7 +6109,9 @@
+       errors.push([fp, String(e)]);
+       continue;
+     }
+-    try { fs.closeSync(placeholderFd); } catch { /* ignore */ }
++    // H-FIX-F1: hostFs 的 HOST_SYNC 白名单里没有 closeSync，fs.closeSync 恒为 undefined，
++    // 占位句柄因此永不关闭 → Windows 上 rename 报 EPERM → .dshpurge.bak 一个都建不出来。
++    try { nodeFs.closeSync(placeholderFd); } catch { /* ignore */ }
+     try {
+       await atomicCopyFile(fp, bak);
+       made.push(bak);
+@@ -6104,7 +6122,7 @@
+     }
+   }
+   const dropped = await dropStaleUserProfilePatchBackups();
+-  return { made, errors, skippedUser, dropped };
++  return { made, errors, skippedUser, skippedMarked, dropped }; // H-FIX-F5c
+ }
+ 
+ async function sameFileBytes(left, right) {
+@@ -6149,7 +6167,12 @@
+           skipped.push(fp);
+           continue;
+         }
+-        await fsp.copyFile(bak, fp);
++        // H-FIX-F3: 空/缺失基线一律当错误，绝不用它覆盖宿主（否则文件被清零且基线已删）。
++        let bakBytes = -1;
++        try { bakBytes = fs.statSync(bak).size; } catch { bakBytes = -1; }
++        if (bakBytes <= 0) { errors.push([fp, "bak_empty: 基线为空，拒绝还原"]); continue; }
++        // H-FIX-F3: 先原子写、再删基线，避免半写或写完没删。
++        await atomicWriteFile(fp, await fsp.readFile(bak));
+         await fsp.unlink(bak);
+         reverted.push(fp);
+       } catch (e) {
+@@ -7185,7 +7208,7 @@
+   } catch {
+     return false;
+   } finally {
+-    if (fd !== undefined) { try { fs.closeSync(fd); } catch { /* ignore */ } }
++    if (fd !== undefined) { try { nodeFs.closeSync(fd); } catch { /* ignore */ } } // H-FIX-F2
+   }
+ }
+ 

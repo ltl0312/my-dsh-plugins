@@ -21,6 +21,7 @@ import type { ClientContextLike, SlotComponent } from './host.js'
 import type { ConfigStore } from './store.js'
 import { createConfigStore } from './store.js'
 import { ensureClientStyles, removeClientStyles } from './styles.js'
+import { tlSettingsTabs } from './settings-tab.js'
 
 /**
  * 注入的宿主服务（硬依赖）：插槽、文案、配置传输。
@@ -129,21 +130,32 @@ export function apply(ctx: ClientContextLike): void {
   disposers.push(() => store.dispose())
 
   try {
-    slots.inject('settings.section', () =>
-      slots.register(
-        {
-          name: 'settings.section',
-          id: SETTINGS_SECTION_ID,
-          order: SETTINGS_SECTION_ORDER,
-          // `label` 传 thunk：语言变化时宿主重新取词，导航名跟着变。
-          label: () => (boundT ? boundT('nav') : translate(detectLang(), 'nav')),
-          locale: SETTINGS_LOCALE_NS,
-          inject: () => ({ store }),
-        },
-        // 插槽组件拿到的 props = owner props + `inject()` 的返回值。宿主侧只做对象合并，
-        // 类型上收窄成 `SlotComponent` 才符合 register 的签名。
-        TlsearchSection as unknown as SlotComponent,
-      ),
+    // 合流中心（packages/tlsettings）在装时这里只贡献一个页签；不在装时
+    // mountOwnSection 才真正 inject/register 独立栏目，单独安装不退化。
+    disposers.push(
+      tlSettingsTabs.publish({
+        id: SETTINGS_SECTION_ID,
+        order: SETTINGS_SECTION_ORDER,
+        // `label` 传 thunk：语言变化时宿主重新取词，导航名跟着变。
+        label: () => (boundT ? boundT('nav') : translate(detectLang(), 'nav')),
+        render: () => <TlsearchSection store={store} />,
+        mountOwnSection: () =>
+          slots.inject('settings.section', () =>
+            slots.register(
+              {
+                name: 'settings.section',
+                id: SETTINGS_SECTION_ID,
+                order: SETTINGS_SECTION_ORDER,
+                label: () => (boundT ? boundT('nav') : translate(detectLang(), 'nav')),
+                locale: SETTINGS_LOCALE_NS,
+                inject: () => ({ store }),
+              },
+              // 插槽组件拿到的 props = owner props + `inject()` 的返回值。宿主侧只做对象合并，
+              // 类型上收窄成 `SlotComponent` 才符合 register 的签名。
+              TlsearchSection as unknown as SlotComponent,
+            ),
+          ) as unknown as (() => void) | undefined,
+      }),
     )
   } catch (error) {
     warn(ctx, 'tlsearch: 注册设置页失败。', error)

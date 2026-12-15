@@ -1,0 +1,12 @@
+# dsh-plugin-post-edit-verify 的 bundle 声明。
+# 与 dsh-plugin-prompt-clock / dsh-plugin-tlmemory 一致：dsh.bundle.patch 是宿主
+# 唯一认可的激活通道，把本包名加进 profile 的 dsh.profile.bundles 即生效。
+#
+# 需要覆盖配置时，在 profile 的 cordis.patch.yml 里写同 id 的覆盖块：
+#   - id: dsh-plugin-post-edit-verify
+#     config:
+#       mode: block
+#       tools: [write, edit]
+- insert:
+    - id: dsh-plugin-post-edit-verify
+      name: dsh-plugin-post-edit-verify

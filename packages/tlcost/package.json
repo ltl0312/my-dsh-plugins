@@ -1,0 +1,96 @@
+{
+  "name": "dsh-plugin-tlcost",
+  "version": "1.0.3",
+  "license": "MIT",
+  "description": "Attribute every request's input tokens to a source (persona / operator block / skill catalog / tlrp state / memory bridge / AEGIS / tool schemas / history) and report the share, calibrated by the local usage ledger",
+  "type": "module",
+  "packageManager": "pnpm@12.4.2",
+  "devEngines": {
+    "packageManager": {
+      "name": "pnpm",
+      "onFail": "error"
+    }
+  },
+  "engines": {
+    "node": ">=20",
+    "dsh": ">=0.2.1-rc.2 <0.4.0"
+  },
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "tlcost_report": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    },
+    "./client": "./web/client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "web/client.js",
+    "cordis.patch.yml"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-sidebar-right",
+        "@deepseek-ai/dsh-client-ui-settings"
+      ],
+      "external": [
+        "react"
+      ]
+    }
+  },
+  "scripts": {
+    "build": "tsup && node scripts/build-client.mjs",
+    "build:client": "node scripts/build-client.mjs",
+    "dev": "tsup --watch",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.client.json",
+    "test": "vitest run",
+    "probe:host": "node scripts/probe-host.cjs",
+    "probe:client": "node scripts/probe-client.cjs",
+    "check:profile": "node scripts/check-profile-bundle.cjs",
+    "verify": "pnpm run build && pnpm run test && pnpm run probe:host && pnpm run probe:client && pnpm run check:profile"
+  },
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "cordis",
+    "plugin",
+    "token",
+    "cost",
+    "attribution",
+    "context-engineering",
+    "llm"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ltl0312/my-dsh-plugins.git",
+    "directory": "packages/tlcost"
+  },
+  "peerDependencies": {
+    "cordis": "^3.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/react": "^18.3.31",
+    "cordis": "^3.0.0",
+    "esbuild": "^0.27.7",
+    "react": "^18.3.1",
+    "schemastery": "^3.18.0",
+    "tsup": "^8.0.0",
+    "typescript": "^5.0.0",
+    "vitest": "^3.2.7"
+  }
+}

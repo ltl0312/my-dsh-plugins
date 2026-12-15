@@ -773,6 +773,14 @@ window.__ModuleLoader__.load({
       background: var(--dsw-alias-interactive-bg-hover);
     }
     
+    /* \u79BB\u7EBF\u5361\u7247\u91CC\u7684\u6309\u94AE\u7EC4\uFF1A\u91CD\u8BD5 + \u4ECD\u7136\u6253\u5F00\u770B\u677F\uFF0C\u7A84\u5BBD\u5EA6\u4E0B\u5141\u8BB8\u6362\u884C */
+    .tlmemory-overlay-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      justify-content: center;
+    }
+    
     /* iframe \u627F\u8F7D\u533A\uFF1A\u7236\u7EA7\u5DF2\u6709\u786E\u5B9A\u9AD8\u5EA6\uFF08\u5BB9\u5668 absolute inset:0\uFF09\uFF0C
        \u56E0\u6B64 flex:1 + min-height:0 \u5373\u53EF\u81EA\u9002\u5E94\uFF0C\u4E0D\u9700\u8981\u4EFB\u4F55 vh \u4F30\u7B97\u3002 */
     .tlmemory-body {
@@ -803,25 +811,38 @@ window.__ModuleLoader__.load({
       color-scheme: normal;
     }
     
+    /* \u79BB\u7EBF\u63D0\u793A\u5361\uFF1A\u53EA\u89E3\u91CA\u72B6\u6001\uFF0C\u4E0D\u62E6\u622A\u5185\u5BB9\u3002
+       \u2605 \u66FE\u7ECF\u662F inset:0 \u7684\u5168\u5C4F\u906E\u7F69 \u2014\u2014 \u684C\u9762\u7AEF\u5BBF\u4E3B\u9875\u9762\u4E0D\u5728 http origin \u65F6\u63A2\u9488\u5FC5\u5931\u8D25\uFF0C
+       \u906E\u7F69\u4F1A\u628A\u5DF2\u7ECF\u52A0\u8F7D\u597D\u7684\u770B\u677F\u6574\u4E2A\u6321\u5728\u5916\u9762\uFF0C\u7528\u6237\u5F97\u5148\u70B9\u4E00\u6B21\u6309\u94AE\u624D\u770B\u5F97\u5230\u3002\u73B0\u5728\u6539\u6210
+       \u6D6E\u5728\u5DE6\u4E0B\u89D2\u7684\u5361\u7247\uFF1A\u5C42\u672C\u8EAB pointer-events: none\uFF08\u70B9\u51FB\u7A7F\u900F\u5230 iframe\uFF09\uFF0C\u53EA\u6709\u5361\u7247
+       \u53EF\u4EA4\u4E92\uFF1B\u770B\u677F\u6C38\u8FDC\u53EF\u89C1\uFF0C\u63A2\u9488\u7ED3\u679C\u53EA\u5F71\u54CD\u6807\u9898\u680F\u72B6\u6001\u70B9\u3002 */
     .tlmemory-overlay {
       position: absolute;
-      inset: 0;
+      left: 12px;
+      right: 12px;
+      bottom: 12px;
       display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 24px;
-      text-align: center;
-      background: var(--dsw-alias-bg-base, #ffffff);
+      align-items: flex-end;
+      justify-content: flex-start;
+      padding: 0;
+      text-align: left;
+      pointer-events: none;
       color: var(--dsw-alias-label-secondary, inherit);
       font-size: 13px;
     }
     
     .tlmemory-overlay-card {
+      pointer-events: auto;
       display: flex;
       flex-direction: column;
-      align-items: center;
-      gap: 10px;
-      max-width: 420px;
+      align-items: flex-start;
+      gap: 8px;
+      max-width: 520px;
+      padding: 12px 14px;
+      border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.28));
+      border-radius: 12px;
+      background: var(--dsw-alias-bg-base, #ffffff);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
     }
     
     .tlmemory-overlay-title {
@@ -1152,6 +1173,120 @@ window.__ModuleLoader__.load({
         }
       };
     
+      // src/client/settings-tab.ts
+      var TL_SETTINGS_TABS_KEY = "__DSH_TL_SETTINGS_TABS__";
+      function createTlSettingsTabs() {
+        const globalObject = globalThis;
+        const existing = globalObject[TL_SETTINGS_TABS_KEY];
+        if (existing && existing.version === 1) return existing;
+        const records = /* @__PURE__ */ new Map();
+        const listeners = /* @__PURE__ */ new Set();
+        const hub = { active: false };
+        let failureCount = 0;
+        let snapshot = [];
+        function rebuild() {
+          snapshot = [...records.values()].map((record) => ({
+            id: record.id,
+            order: record.order,
+            label: record.label,
+            render: record.render
+          })).sort((left, right) => left.order - right.order || left.id.localeCompare(right.id));
+        }
+        function notify() {
+          rebuild();
+          for (const listener of [...listeners]) {
+            try {
+              listener();
+            } catch {
+            }
+          }
+        }
+        function unmountOwn(record) {
+          const off = record.off;
+          record.off = null;
+          if (!off) return;
+          try {
+            off();
+          } catch {
+            failureCount += 1;
+          }
+        }
+        function mountOwn(record) {
+          if (record.off || hub.active) return;
+          try {
+            const off = record.mountOwnSection();
+            record.off = typeof off === "function" ? off : null;
+          } catch {
+            record.off = null;
+            failureCount += 1;
+          }
+        }
+        const api = {
+          version: 1,
+          publish(entry) {
+            if (!entry || typeof entry.id !== "string" || entry.id.length === 0) {
+              throw new Error("[tl-settings] publishTlSettingsTab: entry.id \u5FC5\u586B");
+            }
+            if (typeof entry.render !== "function") {
+              throw new Error(`[tl-settings] publishTlSettingsTab(${entry.id}): entry.render \u5FC5\u987B\u662F\u51FD\u6570`);
+            }
+            const previous = records.get(entry.id);
+            if (previous) unmountOwn(previous);
+            const record = {
+              id: entry.id,
+              order: typeof entry.order === "number" ? entry.order : 0,
+              label: typeof entry.label === "function" ? entry.label : () => entry.id,
+              render: entry.render,
+              mountOwnSection: typeof entry.mountOwnSection === "function" ? entry.mountOwnSection : () => void 0,
+              off: null
+            };
+            records.set(record.id, record);
+            mountOwn(record);
+            notify();
+            let disposed = false;
+            return () => {
+              if (disposed) return;
+              disposed = true;
+              unmountOwn(record);
+              if (records.get(record.id) === record) records.delete(record.id);
+              notify();
+            };
+          },
+          activateHub() {
+            hub.active = true;
+            for (const record of records.values()) unmountOwn(record);
+            notify();
+            let released = false;
+            return () => {
+              if (released) return;
+              released = true;
+              hub.active = false;
+              for (const record of records.values()) mountOwn(record);
+              notify();
+            };
+          },
+          subscribe(listener) {
+            listeners.add(listener);
+            return () => {
+              listeners.delete(listener);
+            };
+          },
+          getSnapshot() {
+            return snapshot;
+          },
+          isHubActive() {
+            return hub.active;
+          },
+          failures() {
+            return failureCount;
+          }
+        };
+        rebuild();
+        globalObject[TL_SETTINGS_TABS_KEY] = api;
+        return api;
+      }
+      var tlSettingsTabs = createTlSettingsTabs();
+    
       // src/client/settings.tsx
       var SETTINGS_LOCALE_NS = "settings.tlmemory";
       var SETTINGS_SECTION_ID = "tlmemory";
@@ -1464,20 +1599,26 @@ window.__ModuleLoader__.load({
           })
         );
         disposers.push(
-          ctx.slots.inject(
-            "settings.section",
-            () => ctx.slots.register(
-              {
-                name: "settings.section",
-                id: SETTINGS_SECTION_ID,
-                order: SETTINGS_SECTION_ORDER,
-                label: () => t("nav"),
-                locale: SETTINGS_LOCALE_NS,
-                inject: () => ({ controller, t })
-              },
-              TlmemorySettingsSection
+          tlSettingsTabs.publish({
+            id: SETTINGS_SECTION_ID,
+            order: SETTINGS_SECTION_ORDER,
+            label: () => t("nav"),
+            render: () => import_react.default.createElement(TlmemorySettingsSection, { controller, t }),
+            mountOwnSection: () => ctx.slots.inject(
+              "settings.section",
+              () => ctx.slots.register(
+                {
+                  name: "settings.section",
+                  id: SETTINGS_SECTION_ID,
+                  order: SETTINGS_SECTION_ORDER,
+                  label: () => t("nav"),
+                  locale: SETTINGS_LOCALE_NS,
+                  inject: () => ({ controller, t })
+                },
+                TlmemorySettingsSection
+              )
             )
-          )
+          })
         );
         const dispose = () => {
           for (const entry of disposers.splice(0)) {
@@ -1518,6 +1659,7 @@ window.__ModuleLoader__.load({
         const [health, setHealth] = import_react2.default.useState("probing");
         const [frameLoaded, setFrameLoaded] = import_react2.default.useState(false);
         const [reloadNonce, setReloadNonce] = import_react2.default.useState(0);
+        const [forceOpen, setForceOpen] = import_react2.default.useState(false);
         const healthRef = import_react2.default.useRef("probing");
         const frameRef = import_react2.default.useRef(null);
         const theme = useThemeMode();
@@ -1566,6 +1708,7 @@ window.__ModuleLoader__.load({
             setFrameLoaded(false);
             return;
           }
+          setForceOpen(false);
           if (wasOffline) {
             setFrameLoaded(false);
             setReloadNonce((value) => value + 1);
@@ -1594,9 +1737,12 @@ window.__ModuleLoader__.load({
           setReloadNonce((value) => value + 1);
           probe();
         };
+        const dismissCard = () => {
+          setForceOpen(true);
+        };
         const statusText = health === "probing" ? "\u8FDE\u63A5\u4E2D" : health === "online" ? "\u670D\u52A1\u5728\u7EBF" : "\u670D\u52A1\u672A\u542F\u52A8";
-        const showOverlay = health === "offline" || !frameLoaded;
-        const overlay = !showOverlay ? null : health === "offline" ? import_react2.default.createElement(
+        const showOfflineCard = health === "offline" && !forceOpen;
+        const overlay = !showOfflineCard ? null : import_react2.default.createElement(
           "div",
           { className: "tlmemory-overlay" },
           import_react2.default.createElement(
@@ -1606,18 +1752,18 @@ window.__ModuleLoader__.load({
             import_react2.default.createElement(
               "span",
               { className: "tlmemory-overlay-hint" },
-              `\u672A\u80FD\u8FDE\u63A5 ${DASHBOARD_ORIGIN}\uFF08\u540C\u6E90\u63A2\u9488 ${HOST_HEALTH_PATH} \u4E0E\u76F4\u8FDE\u63A2\u6D4B\u5747\u5931\u8D25\uFF09\u3002\u8BF7\u786E\u8BA4 DSH \u5BBF\u4E3B\u5DF2\u542F\u52A8\uFF1A\u770B\u677F\u670D\u52A1\u968F\u5BBF\u4E3B\u81EA\u52A8\u5F00\u542F\uFF0C\u7AEF\u53E3\u88AB\u5360\u7528\u65F6\u4F1A\u81EA\u52A8\u987A\u5EF6\uFF1B\u5BBF\u4E3B\u672A\u91CD\u542F\u65F6\u65B0\u7248\u672C\u7684\u540C\u6E90\u63A2\u9488\u4E0D\u4F1A\u751F\u6548\u3002`
+              `\u672A\u80FD\u8FDE\u63A5 ${DASHBOARD_ORIGIN}\uFF08\u540C\u6E90\u63A2\u9488 ${HOST_HEALTH_PATH} \u4E0E\u76F4\u8FDE\u63A2\u6D4B\u5747\u5931\u8D25\uFF09\u3002\u770B\u677F\u670D\u52A1\u53EF\u80FD\u786E\u5B9E\u6CA1\u8D77\u6765\uFF1B\u4E5F\u53EF\u80FD\u53EA\u662F\u5BBF\u4E3B\u9875\u9762\u4E0D\u5728 http origin\uFF08\u684C\u9762\u7AEF dsh-app://app\uFF09\u5BFC\u81F4\u63A2\u9488\u88AB\u62E6\uFF0C\u6B64\u65F6\u770B\u677F\u672C\u8EAB\u4ECD\u7136\u53EF\u4EE5\u6253\u5F00\u3002`
             ),
-            import_react2.default.createElement("button", { type: "button", className: "tlmemory-retry", onClick: retry }, "\u91CD\u8BD5")
-          )
-        ) : import_react2.default.createElement(
-          "div",
-          { className: "tlmemory-overlay" },
-          import_react2.default.createElement(
-            "div",
-            { className: "tlmemory-overlay-card" },
-            import_react2.default.createElement("span", { className: "tlmemory-spinner" }),
-            import_react2.default.createElement("span", { className: "tlmemory-overlay-hint" }, "\u6B63\u5728\u52A0\u8F7D\u8BB0\u5FC6\u770B\u677F\u2026")
+            import_react2.default.createElement(
+              "div",
+              { className: "tlmemory-overlay-actions" },
+              import_react2.default.createElement("button", { type: "button", className: "tlmemory-retry", onClick: retry }, "\u91CD\u8BD5"),
+              import_react2.default.createElement(
+                "button",
+                { type: "button", className: "tlmemory-retry", onClick: dismissCard },
+                "\u6536\u8D77\u63D0\u793A"
+              )
+            )
           )
         );
         return import_react2.default.createElement(

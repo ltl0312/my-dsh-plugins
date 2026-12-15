@@ -15,7 +15,113 @@ importers:
         specifier: ^5.0.0
         version: 5.0.2
 
+  packages/post-edit-verify: {}
+
   packages/prompt-clock: {}
+
+  packages/tlbetterdsh: {}
+
+  packages/tlcomfyui:
+    devDependencies:
+      '@types/node':
+        specifier: ^20.0.0
+        version: 20.19.43
+      cordis:
+        specifier: ^3.0.0
+        version: 3.0.0
+      schemastery:
+        specifier: ^3.18.0
+        version: 3.18.0
+      tsup:
+        specifier: ^8.0.0
+        version: 8.5.1(jiti@1.21.7)(postcss@8.5.28)(typescript@5.0.2)
+      typescript:
+        specifier: ^5.0.0
+        version: 5.0.2
+      vitest:
+        specifier: ^3.2.7
+        version: 3.2.7(@types/node@20.19.43)(jsdom@30.0.1)
+
+  packages/tlcost:
+    devDependencies:
+      '@types/node':
+        specifier: ^20.0.0
+        version: 20.19.43
+      '@types/react':
+        specifier: ^18.3.31
+        version: 18.3.31
+      cordis:
+        specifier: ^3.0.0
+        version: 3.0.0
+      esbuild:
+        specifier: ^0.27.7
+        version: 0.27.7
+      react:
+        specifier: ^18.3.1
+        version: 18.3.1
+      schemastery:
+        specifier: ^3.18.0
+        version: 3.18.0
+      tsup:
+        specifier: ^8.0.0
+        version: 8.5.1(jiti@1.21.7)(postcss@8.5.28)(typescript@5.0.2)
+      typescript:
+        specifier: ^5.0.0
+        version: 5.0.2
+      vitest:
+        specifier: ^3.2.7
+        version: 3.2.7(@types/node@20.19.43)(jsdom@30.0.1)
+
+  packages/tlembed:
+    devDependencies:
+      '@types/node':
+        specifier: ^24.0.0
+        version: 24.19.1
+      '@types/react':
+        specifier: ^18.3.31
+        version: 18.3.31
+      cordis:
+        specifier: ^3.0.0
+        version: 3.0.0
+      esbuild:
+        specifier: ^0.27.7
+        version: 0.27.7
+      react:
+        specifier: ^18.3.1
+        version: 18.3.1
+      schemastery:
+        specifier: ^3.18.0
+        version: 3.18.0
+      tsup:
+        specifier: ^8.0.0
+        version: 8.5.1(jiti@1.21.7)(postcss@8.5.28)(typescript@5.0.2)
+      typescript:
+        specifier: ^5.0.0
+        version: 5.0.2
+      vitest:
+        specifier: ^3.2.7
+        version: 3.2.7(@types/node@24.19.1)(jsdom@30.0.1)
+
+  packages/tleval:
+    devDependencies:
+      '@types/node':
+        specifier: ^20.0.0
+        version: 20.19.43
+      cordis:
+        specifier: ^3.0.0
+        version: 3.0.0
+      schemastery:
+        specifier: ^3.18.0
+        version: 3.18.0
+      tsup:
+        specifier: ^8.0.0
+        version: 8.5.1(jiti@1.21.7)(postcss@8.5.28)(typescript@5.0.2)
+      typescript:
+        specifier: ^5.0.0
+        version: 5.0.2
+      vitest:
+        specifier: ^3.2.7
+        version: 3.2.7(@types/node@20.19.43)(jsdom@30.0.1)
 
   packages/tlmemory:
     dependencies:
@@ -156,6 +262,33 @@ importers:
       schemastery:
         specifier: ^3.18.0
         version: 3.18.0
+      tsup:
+        specifier: ^8.0.0
+        version: 8.5.1(jiti@1.21.7)(postcss@8.5.28)(typescript@5.0.2)
+      typescript:
+        specifier: ^5.0.0
+        version: 5.0.2
+      vitest:
+        specifier: ^3.2.7
+        version: 3.2.7(@types/node@20.19.43)(jsdom@30.0.1)
+
+  packages/tlsettings:
+    devDependencies:
+      '@types/node':
+        specifier: ^20.0.0
+        version: 20.19.43
+      '@types/react':
+        specifier: ^18.3.31
+        version: 18.3.31
+      cordis:
+        specifier: ^3.0.0
+        version: 3.0.0
+      esbuild:
+        specifier: ^0.27.7
+        version: 0.27.7
+      react:
+        specifier: ^18.3.1
+        version: 18.3.1
       tsup:
         specifier: ^8.0.0
         version: 8.5.1(jiti@1.21.7)(postcss@8.5.28)(typescript@5.0.2)

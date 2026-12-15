@@ -10,6 +10,7 @@ import crypto from 'node:crypto'
 import { openDatabase, type SqlDatabase } from './sqlite.js'
 import { derivePartition, normalizeCharId, type MemoryPartition } from './partition.js'
 import type { MemoryNode, ProjectSummary, SearchOptions, SearchResult } from './types.js'
+import { VectorStore } from './vector.js'
 
 /**
  * 检索召回的状态过滤子句（唯一写法，FTS 与 LIKE 两条路径共用）。
@@ -265,6 +266,14 @@ function normalizeTreePath(input: unknown): string {
 export class MemoryDB {
   private db: SqlDatabase
 
+  /**
+   * 向量通道的门面（可选通道）。
+   *
+   * 表是 `CREATE TABLE IF NOT EXISTS` 建的，**不影响** `nodes` 的任何字段；
+   * 没有 tlembed 时这张表就是个空表，FTS 主链路连读都不会读它。
+   */
+  public readonly vectors: VectorStore
+
   constructor(dbPath?: string) {
     // 显式 ':memory:' 必须直达 SQLite 内存库，禁止落入默认磁盘路径分支
     const resolvedPath = dbPath === ':memory:' ? ':memory:' : dbPath ?? path.join(os.homedir(), '.dsh', 'tlmemory.db')
@@ -273,6 +282,10 @@ export class MemoryDB {
     }
     this.db = openDatabase(resolvedPath)
     this.db.pragma('journal_mode = WAL')
+    // 驱动默认 1000 页（约 4MB）才触发自动 checkpoint，长期存活的宿主会让 -wal
+    // 无限膨胀（实测 10.3MB 主库配 6.9MB 未合并 -wal）。收紧到 256 页（约 1MB），
+    // 让合并更早发生，避免每次打开只读连接都要重放一整份滞后的 WAL 索引。
+    this.db.pragma('wal_autocheckpoint = 256')
     this.db.pragma('foreign_keys = ON')
     // P1-2 多宿主共享同一 SQLite 文件（GUI 宿主 + 常驻服务宿主）时的并发写保护：
     // 驱动默认不设忙等（busy_timeout = 0），另一宿主持有写锁时本侧立刻抛 SQLITE_BUSY，
@@ -281,6 +294,14 @@ export class MemoryDB {
     this.db.pragma('busy_timeout = 5000')
     this.db.pragma('synchronous = NORMAL')
     this.migrate()
+    // 向量表与 nodes 的迁移完全解耦：建表失败（旧库只读、磁盘满）绝不能
+    // 让记忆主链起不来 —— 捕获后仅标记不可用，FTS 照常工作。
+    this.vectors = new VectorStore(this.db)
+    try {
+      this.vectors.ensure()
+    } catch {
+      /* 向量表不可用：内存里没有任何东西依赖它，召回会自然退回 FTS */
+    }
   }
 
   private migrate(): void {
@@ -1608,6 +1629,76 @@ export class MemoryDB {
   }
 
   /**
+   * 向量索引重建的输入源：所有**可召回**的叶子节点。
+   *
+   * 与 `search()` 的口径严格对齐：`MERGED_EXCLUDED_SQL` 排除 pending / merged /
+   * superseded —— 这四个状态本来就不进召回，给它们算 embedding 只会让
+   * `node_vec` 里堆一堆永远不可能被命中的行。
+   */
+  public listLeafEmbeddingSources(): Array<{
+    id: number
+    tree_type: string
+    path: string
+    name: string
+    content: string
+    keywords: string
+    tags: string
+    scope: string
+    char_id: string
+  }> {
+    const rows = this.db
+      .prepare(
+        `SELECT id, tree_type, path, name, COALESCE(content, '') AS content,
+                COALESCE(keywords, '') AS keywords, COALESCE(tags, '') AS tags,
+                scope, char_id
+         FROM nodes n
+         WHERE n.is_leaf = 1 AND ${MERGED_EXCLUDED_SQL}`,
+      )
+      .all() as Array<Record<string, unknown>>
+    return rows.map((row) => ({
+      id: Number(row.id),
+      tree_type: String(row.tree_type),
+      path: String(row.path),
+      name: String(row.name),
+      content: String(row.content),
+      keywords: String(row.keywords),
+      tags: String(row.tags),
+      scope: String(row.scope ?? ''),
+      char_id: String(row.char_id ?? ''),
+    }))
+  }
+
+  /**
+   * 混合召回用：按 id 批量取节点（向量通道只给出 id 与余弦分，正文仍从 nodes 读）。
+   *
+   * 分区/角色过滤在这里做，而不是在向量侧做：`node_vec` 只存 id / tree_type，
+   * 过滤口径必须与 FTS 路径的 `appendPartitionFilter` 完全一致，否则同一条查询
+   * 会在两条通道上看到不同的可见集（这是最容易被忽略的越权/漏召回归）。
+   */
+  public getNodesByIds(
+    ids: number[],
+    options: { partitions?: string[]; charId?: string } = {},
+  ): MemoryNode[] {
+    const unique = [...new Set(ids.filter((id) => Number.isInteger(id) && id > 0))]
+    if (unique.length === 0) return []
+    const partitions = options.partitions && options.partitions.length > 0 ? new Set(options.partitions) : null
+    const charId = String(options.charId ?? '')
+    const stmt = this.db.prepare(
+      `SELECT * FROM nodes n WHERE n.id = ? AND ${MERGED_EXCLUDED_SQL}`,
+    )
+    const out: MemoryNode[] = []
+    for (const id of unique) {
+      const row = stmt.get(id) as Record<string, unknown> | undefined
+      if (!row) continue
+      const node = this.rowToNode(row)
+      if (partitions && !partitions.has(node.scope)) continue
+      if (charId && node.char_id !== '' && node.char_id !== charId) continue
+      out.push(node)
+    }
+    return out
+  }
+
+  /**
    * 在线编辑记忆节点（看板详情抽屉「保存」入口）。
    * 支持 title（标题）、content（正文）与 path（目录迁移）的任意组合；
    * 更新语句命中 trg_nodes_au 触发器，FTS5 分词索引自动同步重建。
@@ -2171,7 +2262,3 @@ export class MemoryDB {
     }
   }
 }
-    // 驱动默认 1000 页（约 4MB）才触发自动 checkpoint，长期存活的宿主会让 -wal
-    // 无限膨胀（实测 10.3MB 主库配 6.9MB 未合并 -wal）。收紧到 256 页（约 1MB），
-    // 让合并更早发生，避免每次打开只读连接都要重放一整份滞后的 WAL 索引。
-    this.db.pragma('wal_autocheckpoint = 256')

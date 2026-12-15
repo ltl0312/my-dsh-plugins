@@ -117,12 +117,25 @@ describe('tlmemory 工具返回契约（MCP/DSH 规范）', () => {
     db.close()
   })
 
-  it('注册了 tlmemory_save / tlmemory_query / tlmemory_delete 三个工具', () => {
+  it('注册了 tlmemory_save / tlmemory_query / tlmemory_delete / tlmemory_reindex 四个工具', () => {
     expect(host.tools.map((t) => t.name).sort()).toEqual([
       'tlmemory_delete',
       'tlmemory_query',
+      'tlmemory_reindex',
       'tlmemory_save',
     ])
+  })
+
+  it('tlmemory_reindex 在没有向量提供方时如实报告并声明 FTS 不受影响', async () => {
+    const tool = host.get('tlmemory_reindex')
+    const result: any = await tool.execute({})
+
+    expect(Array.isArray(result.content)).toBe(true)
+    const text = result.content.map((block: any) => block.text).join('\n')
+    expect(text).toContain('向量索引未重建')
+    expect(text).toContain('FTS 检索不受影响')
+    // 依然必须通过宿主的三步流水线（信封 + schema + render 双参）
+    runHostPipeline(tool, {}, result)
   })
 
   it('tlmemory_save 的 execute 返回规范信封且通过 output.schema', async () => {

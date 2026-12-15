@@ -1,0 +1,5 @@
+# dsh-plugin-tlbetterdsh 的 bundle 声明：被列进 profile 的 dsh.profile.bundles 即激活。
+# 行 id 与包名保持一致，便于在 profile 里定位与配置。
+- insert:
+    - id: dsh-plugin-tlbetterdsh
+      name: dsh-plugin-tlbetterdsh

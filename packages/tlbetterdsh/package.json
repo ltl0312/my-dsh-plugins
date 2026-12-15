@@ -1,0 +1,61 @@
+{
+  "name": "dsh-plugin-tlbetterdsh",
+  "version": "0.1.1",
+  "description": "左侧导航收纳器：接管 sidebar.panellist 渲染，支持条目折叠收纳、右侧毛玻璃浮层、常驻/收纳归属切换、指针拖拽排序，并把排布状态持久化到 localStorage。",
+  "license": "MIT",
+  "type": "module",
+  "main": "./index.cjs",
+  "module": "./index.js",
+  "icon": "./icon.svg",
+  "exports": {
+    ".": {
+      "import": "./index.js",
+      "require": "./index.cjs"
+    },
+    "./client": {
+      "default": "./client.js"
+    },
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "index.cjs",
+    "client.js",
+    "cordis.patch.yml",
+    "icon.svg",
+    "README.md",
+    "test/config.test.mjs"
+  ],
+  "engines": {
+    "node": ">=20",
+    "dsh": ">=0.2.1-rc.2 <0.4.0"
+  },
+  "scripts": {
+    "test": "node --test test/config.test.mjs"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "dsh-bundle",
+    "sidebar",
+    "navigation",
+    "tlbetterdsh"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-layout"
+      ],
+      "external": [
+        "react",
+        "react-dom"
+      ]
+    }
+  }
+}

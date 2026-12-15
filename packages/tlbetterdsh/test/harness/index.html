@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>tlbetterdsh harness</title>
+<style>
+  /* 只复制宿主真正用到的 token，值取自暗色主题；harness 只验证结构与交互，不验证配色 */
+  :root{
+    --dsw-alias-bg-layer-1:#15171d; --dsw-alias-bg-layer-2:#1b1e26; --dsw-alias-bg-overlay:#14161c;
+    --dsw-alias-border-l1:rgba(255,255,255,.08); --dsw-alias-border-l2:rgba(255,255,255,.14);
+    --dsw-alias-label-primary:#e8eaf0; --dsw-alias-label-secondary:rgba(232,234,240,.62);
+    --dsw-alias-brand-primary:#6ea8ff; --dsw-alias-interactive-bg-hover:rgba(255,255,255,.08);
+    --dsw-radius-md:8px; --dsw-specific-sidebar-fill:#12141a;
+    --dsh-sidebar-inline-padding:8px; --dsh-sidebar-row-padding:12px;
+    --dsh-sidebar-label-gap:6px; --dsh-sidebar-paint-inset:3px;
+  }
+  html,body{margin:0;height:100%;background:#0c0d11;color:#e8eaf0;
+    font:13px/1.5 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
+  .app{display:flex;height:100%}
+  /* 复刻宿主侧栏容器：flex column + 内边距 */
+  .wtg9ga_root{width:280px;flex:none;display:flex;flex-direction:column;gap:2px;
+    padding:8px var(--dsh-sidebar-inline-padding);box-sizing:border-box;background:var(--dsw-specific-sidebar-fill);
+    border-right:1px solid var(--dsw-alias-border-l1)}
+  .wtg9ga_newSession{height:36px;border:0;border-radius:8px;background:rgba(255,255,255,.06);
+    color:var(--dsw-alias-label-primary);font:inherit;margin-bottom:12px;cursor:pointer}
+  /* 宿主 nav 的真实规则（gap 2px / margin-bottom 8px） */
+  .wtg9ga_panelList{flex-direction:column;flex:none;gap:2px;margin-bottom:8px;display:flex}
+  .wtg9ga_panelRow{align-items:center;gap:var(--dsh-sidebar-label-gap);min-height:36px;
+    padding:7px calc(var(--dsh-sidebar-row-padding) - var(--dsh-sidebar-paint-inset));box-sizing:border-box;
+    border:none;border-inline:var(--dsh-sidebar-paint-inset) solid transparent;border-radius:var(--dsw-radius-md);
+    color:var(--dsw-alias-label-primary);font:inherit;text-align:left;cursor:pointer;
+    background:padding-box padding-box;margin:0;line-height:22px;display:flex}
+  .wtg9ga_panelRow.wtg9ga_panelActive{background-color:var(--dsw-alias-interactive-bg-hover)}
+  .wtg9ga_panelGlyph{flex:none;justify-content:center;align-items:center;display:inline-flex}
+  .wtg9ga_panelTitle{text-overflow:ellipsis;white-space:nowrap;min-width:0;overflow:hidden}
+  .wtg9ga_section{font-size:11px;color:var(--dsw-alias-label-secondary);padding:6px 3px}
+  .mainpane{flex:1;min-width:0;display:flex;flex-direction:column;gap:0}
+  .bar{display:flex;gap:6px;padding:8px;border-bottom:1px solid var(--dsw-alias-border-l1);flex-wrap:wrap}
+  .bar button{height:26px;padding:0 10px;border-radius:7px;border:1px solid var(--dsw-alias-border-l2);
+    background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;cursor:pointer}
+  .bar button:hover{background:var(--dsw-alias-interactive-bg-hover)}
+  #log{margin:0;padding:10px;font:11.5px/1.6 ui-monospace,Consolas,monospace;white-space:pre-wrap;
+    color:#a9e6b0;overflow:auto;flex:1}
+  #overlay-root{position:absolute;inset:0;pointer-events:none;z-index:20}
+  /* 工作区树（复刻宿主 GAkraW 的真实行键结构） */
+  #ws-tree{display:flex;flex-direction:column;gap:1px;padding:0 3px}
+  #ws-tree [role="treeitem"]{display:flex;align-items:center;gap:6px;min-height:24px;padding:2px 6px;
+    border-radius:6px;font-size:12px;color:var(--dsw-alias-label-secondary);cursor:default}
+  #ws-tree [role="treeitem"]:hover{background:var(--dsw-alias-interactive-bg-hover)}
+  .ws-folder,.ws-dot{width:10px;height:10px;border-radius:3px;background:currentColor;opacity:.5;flex:none}
+  .ws-dot{border-radius:50%;opacity:.3;width:7px;height:7px;margin-left:6px}
+  /* 会话头部右侧工具区：真机里「界面右上角」那排图标就长在这一条上 */
+  .headbar{display:flex;align-items:center;justify-content:space-between;gap:8px;height:38px;padding:0 10px;
+    border-bottom:1px solid var(--dsw-alias-border-l1)}
+  .headbar-title{font-size:12px;color:var(--dsw-alias-label-secondary)}
+  #header-utils{display:flex;align-items:center;gap:4px}
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="wtg9ga_root">
+    <button class="wtg9ga_newSession" type="button">新会话</button>
+
+    <!-- 外部行：别的插件直接塞进侧栏根节点的按钮（真机里是「记忆看板」），既不在 nav 里也不是 slot cell -->
+    <button type="button" aria-label="记忆看板" id="foreign-memory">
+      <span><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><ellipse cx="12" cy="7" rx="6" ry="2.4"/><path d="M6 7v10c0 1.3 2.7 2.4 6 2.4s6-1.1 6-2.4V7"/></svg></span>
+      <span>记忆看板</span>
+    </button>
+    <!-- 宿主自己渲染的导航：接管后应被 display:none -->
+    <nav class="wtg9ga_panelList" aria-label="面板">
+      <button class="wtg9ga_panelRow" type="button"><span class="wtg9ga_panelGlyph">▦</span><span class="wtg9ga_panelTitle">插件</span></button>
+      <button class="wtg9ga_panelRow" type="button"><span class="wtg9ga_panelGlyph">▤</span><span class="wtg9ga_panelTitle">任务看板</span></button>
+      <button class="wtg9ga_panelRow" type="button"><span class="wtg9ga_panelGlyph">▶</span><span class="wtg9ga_panelTitle">SSH</span></button>
+      <span class="wtg9ga_moreAnchor"><button class="wtg9ga_panelRow" type="button">更多</button></span>
+    </nav>
+    <div class="wtg9ga_section">工作区</div>
+    <!-- 宿主的工作区树：行键是 workspace:<id> 与 session:<id>，折叠就是给这些行加 display:none -->
+    <div class="ws-tree" id="ws-tree" role="tree" aria-label="工作区">
+      <div role="treeitem" data-row-key="workspace:wsA"><span class="ws-folder"></span>常用仓库</div>
+      <div role="treeitem" data-row-key="session:sA1"><span class="ws-dot"></span>今天的会话</div>
+      <div role="treeitem" data-row-key="workspace:wsB"><span class="ws-folder"></span>十天没动</div>
+      <div role="treeitem" data-row-key="session:sB1"><span class="ws-dot"></span>十天前的会话</div>
+      <div role="treeitem" data-row-key="workspace:wsC"><span class="ws-folder"></span>四十天没动</div>
+      <div role="treeitem" data-row-key="session:sC1"><span class="ws-dot"></span>四十天前的会话</div>
+      <div role="treeitem" data-row-key="workspace:wsD"><span class="ws-folder"></span>子目录</div>
+      <div role="treeitem" data-row-key="session:sD1"><span class="ws-dot"></span>子目录里的会话</div>
+    </div>
+  </div>
+  <div class="mainpane">
+    <div class="headbar">
+      <span class="headbar-title">会话头部（模拟）</span>
+      <div id="header-utils"></div>
+    </div>
+    <div class="bar">
+      <button data-act="state" type="button">打印状态</button>
+      <button data-act="edit" type="button">进入编辑</button>
+      <button data-act="drag" type="button">模拟拖拽：第1项下移2行</button>
+      <button data-act="toggle" type="button">切第1项归属</button>
+      <button data-act="store" type="button">读 localStorage</button>
+      <button data-act="refresh" type="button">点刷新按钮</button>
+      <button data-act="noheader" type="button">卸载头部（模拟无会话）</button>
+      <button data-act="ws-head" type="button">点折叠条（展开已折叠列表）</button>
+      <button data-act="ws-take" type="button">取回第一个折叠项</button>
+      <button data-act="ws-manage" type="button">工作区「管理」面板</button>
+      <button data-act="ws-fold-parent" type="button">手动折叠 wsC（父目录）</button>
+      <button data-act="rail" type="button">切窄轨</button>
+      <button data-act="reset" type="button">清空配置并重载</button>
+    </div>
+    <pre id="log">harness ready
+</pre>
+  </div>
+</div>
+<div id="overlay-root"></div>
+
+<script src="/vendor/react.js"></script>
+<script src="/vendor/react-dom.js"></script>
+<script>
+  // 宿主客户端模块加载器的最小替身：拦住 load()，require 只解析 react / react-dom
+  window.__ModuleLoader__ = {
+    captured: null,
+    load(def) { this.captured = def },
+  }
+  window.__require = function (name) {
+    if (name === 'react') return window.React
+    if (name === 'react-dom') return window.ReactDOM
+    return undefined
+  }
+</script>
+<script src="/client.js"></script>
+<script src="/harness.js"></script>
+</body>
+</html>

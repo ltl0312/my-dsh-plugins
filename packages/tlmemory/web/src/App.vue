@@ -16,6 +16,7 @@ import MemoryGraphTree from './components/MemoryGraphTree.vue'
 import MemoryDetailDrawer from './components/MemoryDetailDrawer.vue'
 import MemoryCreateModal from './components/MemoryCreateModal.vue'
 import ProjectPicker from './components/ProjectPicker.vue'
+import VectorChannelCard from './components/VectorChannelCard.vue'
 import {
   currentThemeMode,
   getThemePreference,
@@ -174,6 +175,12 @@ onBeforeUnmount(() => {
           🌲 树状图谱
         </button>
       </div>
+
+      <!-- 语义召回（向量通道）状态：混合召回到底有没有在跑、索引覆盖到几成。
+           数据来自 GET /api/vector（只读汇报，绝不触发侧车 spawn 或重建索引）；
+           没装 tlembed 时这一枚显示「未启用」，而不是消失 —— 消失会让人以为
+           本来就该没有这块。 -->
+      <VectorChannelCard />
 
       <!-- 新建记忆：弹出轻量级表单（归属工程 / 路径目录 / 标题 / Markdown 正文） -->
       <button type="button" class="tlm-create-btn" title="手工新增一条记忆" @click="showCreate = true">

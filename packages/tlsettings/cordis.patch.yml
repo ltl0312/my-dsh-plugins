@@ -1,0 +1,11 @@
+# dsh-plugin-tlsettings bundle declaration: 一个设置栏目，承载其余 TL 插件的设置页。
+#
+# 被列进 profile 的 dsh.profile.bundles 即激活本文件，因此**不需要**在 profile 的
+# cordis.patch.yml 里再写挂载条目。
+#
+# 装载顺序无关：本插件注册 settings.section 的同一时刻会调用
+# activateTlSettingsHub()，把所有已发布页签的插件从 settings.section 上摘下来；
+# 之后才发布页签的插件也不会再自挂栏目（注册表知道 hub 已经在了）。
+- insert:
+    - id: dsh-plugin-tlsettings
+      name: dsh-plugin-tlsettings

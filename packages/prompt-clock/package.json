@@ -1,0 +1,32 @@
+{
+  "name": "dsh-plugin-prompt-clock",
+  "version": "0.2.3",
+  "private": true,
+  "description": "给 DSH 的 system-prompt 注册 {{now}}/{{cwd}} 两个模板变量，并可选把一份 markdown 人设文件注册成独立命名的全局 section（绕开 agent preset 里 dsh-persona 的同名遮蔽，并自动中和未注册的 {{...}} 以免整轮失败）。",
+  "license": "MIT",
+  "type": "module",
+  "main": "./index.cjs",
+  "module": "./index.js",
+  "exports": {
+    ".": {
+      "import": "./index.js",
+      "require": "./index.cjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "index.cjs",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20",
+    "dsh": ">=0.2.1-rc.2 <0.4.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

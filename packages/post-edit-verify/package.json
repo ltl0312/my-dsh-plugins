@@ -1,0 +1,30 @@
+{
+  "name": "dsh-plugin-post-edit-verify",
+  "version": "0.1.2",
+  "private": true,
+  "description": "写文件后自动跑语法/项目校验（node --check、JSON.parse、python ast.parse，以及项目自备命令），失败才把结果回灌给模型。基于 tools/post-execute waterfall。",
+  "license": "MIT",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20",
+    "dsh": ">=0.2.1-rc.2 <0.4.0"
+  },
+  "scripts": {
+    "test": "node test/smoke.mjs && node test/electron-host.mjs"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

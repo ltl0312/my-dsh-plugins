@@ -400,8 +400,11 @@ describe('客户端样式表', () => {
     expect(css).toMatch(/\.tlmemory-frame\s*\{[^}]*background:\s*transparent/)
     // 容器不再使用 dsh 的不透明底令牌
     expect(css).not.toMatch(new RegExp(`\\[${VIEW_ATTRIBUTE}\\]\\s*\\{[^}]*var\\(--dsw-alias-bg-base`))
-    // 唯一的例外：加载 / 离线遮罩必须自带不透明底才能读清
-    expect(css).toMatch(/\.tlmemory-overlay\s*\{[^}]*var\(--dsw-alias-bg-base/)
+    // 唯一的例外：离线提示卡（.tlmemory-overlay-card）必须自带不透明底才能读清；
+    // 承载层本身点击穿透（pointer-events: none），看板不因探针失败被挡住。
+    expect(css).toMatch(/\.tlmemory-overlay-card\s*\{[^}]*var\(--dsw-alias-bg-base/)
+    expect(css).toMatch(/\.tlmemory-overlay\s*\{[^}]*pointer-events:\s*none/)
+    expect(css).toMatch(/\.tlmemory-overlay-card\s*\{[^}]*pointer-events:\s*auto/)
   })
 
   it('★ iframe 的 color-scheme 必须为 normal（非 normal 值会让 Chromium 涂白画布）', () => {

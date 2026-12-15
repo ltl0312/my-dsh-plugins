@@ -1,0 +1,8 @@
+{
+  "at": "2026-10-29T07:01:25.023Z",
+  "mode": "apply",
+  "ok": false,
+  "stage": "rename",
+  "error": "EBUSY: resource busy or locked, rename 'D:\\Compiler\\DSH\\resources\\app.asar' -> 'D:\\Compiler\\DSH\\resources\\app.asar.dshpurge-anchor'",
+  "survivors": 9
+}

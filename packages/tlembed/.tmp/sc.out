@@ -1,0 +1,1 @@
+{"ready": true, "host": "127.0.0.1", "port": 47811, "pid": 632, "model": "bge-small-zh-v1.5", "dim": 512, "model_dir": "C:\\Models\\bge-small-zh-v1.5", "token_path": "C:\\Users\\LTL\\AppData\\Local\\Temp\\dsh-win-bash-34316-7e19ed2a\\tlembed-632.token"}

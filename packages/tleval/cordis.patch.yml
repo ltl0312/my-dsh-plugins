@@ -1,0 +1,14 @@
+# dsh-plugin-tleval bundle declaration: 把「装前体检」三个工具挂进宿主组合树。
+#
+# 被列进 profile 的 dsh.profile.bundles 即激活本文件，因此**不需要**在 profile
+# 的 cordis.patch.yml 里再写挂载条目。
+#
+# 工具：
+#   tleval_run    体检一个包（默认只跑 L0 静态层；live=true 追加 L1 装载 + L2 观测）
+#   tleval_report 读上一次的 score.json
+#   tleval_list   已体检包清单
+#
+# 结果落在 $DSH_HOME/tleval/<pkg>/score.json（DSH_HOME 缺省为 ~/.dsh）。
+- insert:
+    - id: dsh-plugin-tleval
+      name: dsh-plugin-tleval

@@ -1007,6 +1007,120 @@ window.__ModuleLoader__.load({
         document.getElementById(STYLE_ID)?.remove();
       }
     
+      // src/client/settings-tab.ts
+      var TL_SETTINGS_TABS_KEY = "__DSH_TL_SETTINGS_TABS__";
+      function createTlSettingsTabs() {
+        const globalObject = globalThis;
+        const existing = globalObject[TL_SETTINGS_TABS_KEY];
+        if (existing && existing.version === 1) return existing;
+        const records = /* @__PURE__ */ new Map();
+        const listeners = /* @__PURE__ */ new Set();
+        const hub = { active: false };
+        let failureCount = 0;
+        let snapshot = [];
+        function rebuild() {
+          snapshot = [...records.values()].map((record) => ({
+            id: record.id,
+            order: record.order,
+            label: record.label,
+            render: record.render
+          })).sort((left, right) => left.order - right.order || left.id.localeCompare(right.id));
+        }
+        function notify() {
+          rebuild();
+          for (const listener of [...listeners]) {
+            try {
+              listener();
+            } catch {
+            }
+          }
+        }
+        function unmountOwn(record) {
+          const off = record.off;
+          record.off = null;
+          if (!off) return;
+          try {
+            off();
+          } catch {
+            failureCount += 1;
+          }
+        }
+        function mountOwn(record) {
+          if (record.off || hub.active) return;
+          try {
+            const off = record.mountOwnSection();
+            record.off = typeof off === "function" ? off : null;
+          } catch {
+            record.off = null;
+            failureCount += 1;
+          }
+        }
+        const api = {
+          version: 1,
+          publish(entry) {
+            if (!entry || typeof entry.id !== "string" || entry.id.length === 0) {
+              throw new Error("[tl-settings] publishTlSettingsTab: entry.id \u5FC5\u586B");
+            }
+            if (typeof entry.render !== "function") {
+              throw new Error(`[tl-settings] publishTlSettingsTab(${entry.id}): entry.render \u5FC5\u987B\u662F\u51FD\u6570`);
+            }
+            const previous = records.get(entry.id);
+            if (previous) unmountOwn(previous);
+            const record = {
+              id: entry.id,
+              order: typeof entry.order === "number" ? entry.order : 0,
+              label: typeof entry.label === "function" ? entry.label : () => entry.id,
+              render: entry.render,
+              mountOwnSection: typeof entry.mountOwnSection === "function" ? entry.mountOwnSection : () => void 0,
+              off: null
+            };
+            records.set(record.id, record);
+            mountOwn(record);
+            notify();
+            let disposed = false;
+            return () => {
+              if (disposed) return;
+              disposed = true;
+              unmountOwn(record);
+              if (records.get(record.id) === record) records.delete(record.id);
+              notify();
+            };
+          },
+          activateHub() {
+            hub.active = true;
+            for (const record of records.values()) unmountOwn(record);
+            notify();
+            let released = false;
+            return () => {
+              if (released) return;
+              released = true;
+              hub.active = false;
+              for (const record of records.values()) mountOwn(record);
+              notify();
+            };
+          },
+          subscribe(listener) {
+            listeners.add(listener);
+            return () => {
+              listeners.delete(listener);
+            };
+          },
+          getSnapshot() {
+            return snapshot;
+          },
+          isHubActive() {
+            return hub.active;
+          },
+          failures() {
+            return failureCount;
+          }
+        };
+        rebuild();
+        globalObject[TL_SETTINGS_TABS_KEY] = api;
+        return api;
+      }
+      var tlSettingsTabs = createTlSettingsTabs();
+    
       // src/client/index.tsx
       var inject = ["slots", "locale", "remote", "remote.settings"];
       var SETTINGS_SECTION_ID = "tlsearch";
@@ -1079,22 +1193,30 @@ window.__ModuleLoader__.load({
         const store = createConfigStore(ctx.remote);
         disposers.push(() => store.dispose());
         try {
-          slots.inject(
-            "settings.section",
-            () => slots.register(
-              {
-                name: "settings.section",
-                id: SETTINGS_SECTION_ID,
-                order: SETTINGS_SECTION_ORDER,
-                // `label` 传 thunk：语言变化时宿主重新取词，导航名跟着变。
-                label: () => boundT ? boundT("nav") : translate(detectLang(), "nav"),
-                locale: SETTINGS_LOCALE_NS,
-                inject: () => ({ store })
-              },
-              // 插槽组件拿到的 props = owner props + `inject()` 的返回值。宿主侧只做对象合并，
-              // 类型上收窄成 `SlotComponent` 才符合 register 的签名。
-              TlsearchSection
-            )
+          disposers.push(
+            tlSettingsTabs.publish({
+              id: SETTINGS_SECTION_ID,
+              order: SETTINGS_SECTION_ORDER,
+              // `label` 传 thunk：语言变化时宿主重新取词，导航名跟着变。
+              label: () => boundT ? boundT("nav") : translate(detectLang(), "nav"),
+              render: () => /* @__PURE__ */ import_react2.default.createElement(TlsearchSection, { store }),
+              mountOwnSection: () => slots.inject(
+                "settings.section",
+                () => slots.register(
+                  {
+                    name: "settings.section",
+                    id: SETTINGS_SECTION_ID,
+                    order: SETTINGS_SECTION_ORDER,
+                    label: () => boundT ? boundT("nav") : translate(detectLang(), "nav"),
+                    locale: SETTINGS_LOCALE_NS,
+                    inject: () => ({ store })
+                  },
+                  // 插槽组件拿到的 props = owner props + `inject()` 的返回值。宿主侧只做对象合并，
+                  // 类型上收窄成 `SlotComponent` 才符合 register 的签名。
+                  TlsearchSection
+                )
+              )
+            })
           );
         } catch (error) {
           warn(ctx, "tlsearch: \u6CE8\u518C\u8BBE\u7F6E\u9875\u5931\u8D25\u3002", error);

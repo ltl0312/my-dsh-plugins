@@ -20,7 +20,10 @@
     "test": "pnpm -r run test",
     "test:cli": "node --test \"tools/dsh-plugin-cmd/**/*.test.mjs\"",
     "install:cli": "node tools/dsh-plugin-cmd/install.mjs",
-    "smoke:client": "pnpm -r --filter \"./packages/**\" run smoke:client"
+    "smoke:client": "pnpm -r --filter \"./packages/**\" run smoke:client",
+    "sync:settings-tab": "node tools/sync-settings-tab.mjs",
+    "check:settings-tab": "node tools/sync-settings-tab.mjs --check",
+    "smoke:settings-hub": "node tools/settings-hub-smoke.mjs"
   },
   "devDependencies": {
     "typescript": "^5.0.0",

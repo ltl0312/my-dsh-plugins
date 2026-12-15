@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-tlmemory",
-  "version": "2.2.0",
+  "version": "2.2.2",
   "license": "MIT",
   "publishConfig": {
     "registry": "https://registry.npmjs.org/"
@@ -15,7 +15,8 @@
     }
   },
   "engines": {
-    "node": ">=22.13.0"
+    "node": ">=22.13.0",
+    "dsh": ">=0.2.1-rc.2 <0.4.0"
   },
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
@@ -36,10 +37,10 @@
     "client": {
       "platform": "web",
       "inject": [
-        "slots",
-        "locale",
-        "remote",
-        "remote.settings"
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-api-remotes",
+        "@deepseek-ai/dsh-client-ui-settings"
       ]
     }
   },
