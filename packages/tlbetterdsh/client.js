@@ -999,7 +999,17 @@ window.__ModuleLoader__.load({
         const hostHidesNav = () => {
           const root = dockEl && dockEl.parentNode
           if (!root || !root.classList) return false
-          const collapsed = Array.from(root.classList).some((name) => name.indexOf('collapsed') >= 0)
+          // 0.3.0 起 dock 的父级是 scrollArea，collapsed 类在更外层的 sidebar root 上；
+          // 向上探几层（同时兼容旧版 root 自带 collapsed 的结构）。
+          let collapsed = false
+          let node = root
+          for (let i = 0; i < 4 && node && node.classList; i += 1) {
+            if (Array.from(node.classList).some((name) => name.indexOf('collapsed') >= 0)) {
+              collapsed = true
+              break
+            }
+            node = node.parentElement
+          }
           if (!collapsed) return false
           return !!document.querySelector('[data-windows-titlebar]')
         }
@@ -1123,6 +1133,22 @@ window.__ModuleLoader__.load({
             host = document.createElement('div')
             host.setAttribute(ATTR_DOCK, '')
             nav.parentNode.insertBefore(host, nav)
+          }
+          // 0.3.0 起 nav 的父级是 CSS Grid（scrollArea 三列布局），新插入的 dock 没有
+          // grid-area 会被自动排进 4px 宽的第一列 → 触发 rail 模式并与原生行图标重叠。
+          // 复制源 nav 的计算 grid-area，让 dock 落在同一单元格并撑满列宽。
+          try {
+            const parentStyle = window.getComputedStyle(nav.parentNode)
+            if (parentStyle.display && parentStyle.display.indexOf('grid') >= 0) {
+              const navStyle = window.getComputedStyle(nav)
+              host.style.gridArea = navStyle.gridArea
+              host.style.minWidth = '0'
+              host.style.width = 'auto'
+            } else {
+              host.style.gridArea = ''
+            }
+          } catch (err) {
+            /* 样式不可读时保持旧布局 */
           }
           dockEl = host
           watchRoot(nav)
@@ -1938,8 +1964,9 @@ window.__ModuleLoader__.load({
 
     const CSS_TEXT = [
       // 只藏宿主自己的行按钮，保留 nav 里的「更多」锚点（浏览更多插件等入口仍在）
-      '[' + ATTR_SOURCE + ']>button{display:none!important}',
-      '[' + ATTR_SOURCE + ']{margin-top:0}',
+      // 0.3.0 起宿主把每行包进 div.panelEntry（并新增 pin 控件）；直接隐藏整个源 nav，
+      // 与旧版隐藏全部行按钮的效果一致，并避免新版 wrapper 让 `>button` 规则失效。
+      '[' + ATTR_SOURCE + ']{display:none!important;margin-top:0}',
       '[' + ATTR_DOCK + ']{flex:0 0 auto;display:block;min-width:0}',
       '[' + ATTR_DOCK + '][' + ATTR_HOST_HIDDEN + ']{display:none!important}',
       '[' + ATTR_ADOPTED + ']{display:none!important}',

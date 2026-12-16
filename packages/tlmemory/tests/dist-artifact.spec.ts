@@ -136,9 +136,14 @@ maybeClientDescribe('客户端产物契约', () => {
 
   it('清单声明的客户端注入与模块导出一致（含设置面板所需服务）', () => {
     expect(pkg.dsh?.client?.platform).toBe('web')
-    // remote.settings 是设置页写配置的通道；reason：0.2.1 客户端 ctx 是白名单代理，
-    // 少声明一项就取不到（取不到即抛，面板会空转），所以这里必须逐项锁死。
-    expect(pkg.dsh?.client?.inject).toEqual(['slots', 'locale', 'remote', 'remote.settings'])
+    // 0.3.x 宿主按包名注入客户端服务：渲染、语言、远端 API、设置页。
+    // 四项缺一设置页就会空转；模块源码里的短名由兼容层映射，清单这里锁死包名。
+    expect(pkg.dsh?.client?.inject).toEqual([
+      '@deepseek-ai/dsh-client-ui-renderer',
+      '@deepseek-ai/dsh-client-locale',
+      '@deepseek-ai/dsh-api-remotes',
+      '@deepseek-ai/dsh-client-ui-settings',
+    ])
   })
 
   it('设置页分区已打进产物（settings.section + locale 命名空间）', () => {

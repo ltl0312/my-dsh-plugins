@@ -23,19 +23,26 @@ const VIEW_SELECTOR = `[${VIEW_ATTRIBUTE}]`
 /** 让 MutationObserver 的微任务回调结算 */
 const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
 
-/** 构造一个贴近真实 shell 的侧栏骨架（可选带上家族插件的既有入口行） */
-function buildSidebar(options: { family?: boolean } = {}): HTMLElement {
+/**
+ * 构造一个贴近真实 shell 的侧栏骨架（可选带上家族插件的既有入口行）。
+ * shell='new' 复刻 DSH 0.3.0 的结构：New Session 按钮不再直接挂在 UI 根上，
+ * 而是被 `.newSessionRow` 容器包了一层（记忆看板掉到最底部的事故版本）。
+ */
+function buildSidebar(options: { family?: boolean; shell?: 'old' | 'new' } = {}): HTMLElement {
   const family = options.family === true
     ? '<button type="button" data-dsh-taskboard-entry></button>' +
       '<button type="button" data-dsh-ssh-entry></button>' +
       '<button type="button" data-dsh-skill-explorer-entry></button>'
     : ''
+  const newSession = options.shell === 'new'
+    ? '<div class="hHd-Xa_newSessionRow"><button type="button" class="hHd-Xa_newSession">新会话</button></div>'
+    : '<button type="button" class="hHd-Xa_newSession">新会话</button>'
   document.body.innerHTML =
     '<div data-pane="sidebar">' +
     '<div class="wrap">' +
     '<div class="hHd-Xa_root">' +
     '<div class="hHd-Xa_logoRow"><span>brand</span></div>' +
-    '<button type="button" class="hHd-Xa_newSession">新会话</button>' +
+    newSession +
     family +
     '<div class="hHd-Xa_regionArea"></div>' +
     '<div class="hHd-Xa_footArea"></div>' +
@@ -111,6 +118,24 @@ describe('侧栏入口行注入', () => {
     const order = Array.from(root.children)
     expect(order.indexOf(entry!)).toBe(order.indexOf(newSessionButton(root)!) + 1)
     expect(order.indexOf(entry!)).toBeLessThan(order.indexOf(root.querySelector('.hHd-Xa_regionArea')!))
+  })
+
+  it('0.3.0 外壳：New Session 被 newSessionRow 包裹时仍插在它之后，不掉到侧栏末尾', () => {
+    const root = buildSidebar({ shell: 'new' })
+    track(mountSidebarEntry(entryOptions()))
+
+    // 按钮仍在容器内，newSessionButton 的查询不受包装层影响。
+    expect(newSessionButton(root)).not.toBeNull()
+
+    const children = Array.from(root.children)
+    const entryIndex = children.findIndex((el) => el.hasAttribute(ENTRY_ATTRIBUTE))
+    const rowIndex = children.findIndex((el) => el.classList.contains('hHd-Xa_newSessionRow'))
+    expect(rowIndex).toBeGreaterThan(-1)
+    // 紧贴 New Session 行之后：不是「按钮的 nextElementSibling」（容器内为 null）。
+    expect(entryIndex).toBe(rowIndex + 1)
+    expect(entryIndex).toBeLessThan(children.findIndex((el) => el.classList.contains('hHd-Xa_regionArea')))
+    // 事故形态：入口被追加到 UI 根最末尾（跑到会话列表 / 用户行下面）。
+    expect(entryIndex).toBeLessThan(children.length - 1)
   })
 
   it('有家族入口时插到家族块末尾（任务看板 / SSH / 技能中心之后）', () => {

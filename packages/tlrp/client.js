@@ -209,6 +209,9 @@ const tlSettingsTabApi = (() => {
       enabled: true,
     };
 
+    /** 稳定的空触发器列表：loading 占位快照不能每次 render 都造新数组，否则会触发状态同步死循环。 */
+    const EMPTY_TRIGGERS = Object.freeze([]);
+
     /* ─────────────────────── 形态字段定义 ─────────────────────── */
 
     /** 工具策略下拉项：与 core.cjs 的 TOOL_POLICIES 一一对应。 */
@@ -1122,7 +1125,7 @@ const tlSettingsTabApi = (() => {
       );
 
       const characters = Array.isArray(value.characters) ? value.characters : [];
-      const triggers = Array.isArray(value.triggers) ? value.triggers : [];
+      const triggers = Array.isArray(value.triggers) ? value.triggers : EMPTY_TRIGGERS;
       const activeId = typeof value.activeCharacterId === "string" && value.activeCharacterId
         ? value.activeCharacterId
         : characters[0]?.id ?? "";
@@ -1463,7 +1466,21 @@ const tlSettingsTabApi = (() => {
             ];
 
       if (!ready) {
-        return h("div", { className: "tlrp-root" }, h("p", { className: "tlrp-desc" }, snapshot.status === "loading" ? t("loading") : t("unavailable")));
+        // 只有宿主明确说「这个命名空间不存在」才算不可用；idle / loading 都还在路上，
+        // 把它们渲染成「不可用」会让镜像稍后到位的情况看起来像永久故障。
+        return h(
+          "div",
+          { className: "tlrp-root" },
+          h("p", { className: "tlrp-desc" }, snapshot.status === "unavailable" ? t("unavailable") : t("loading"))
+          ,
+          snapshot.status !== "ready" && typeof snapshot.detail === "string" && snapshot.detail !== ""
+            ? h("p", { className: "tlrp-desc tlrp-diag" }, snapshot.detail)
+            : null
+          ,
+          typeof props.probe === "string" && props.probe !== ""
+            ? h("p", { className: "tlrp-desc tlrp-diag" }, props.probe)
+            : null
+        );
       }
 
       const disabled = writable !== true;
@@ -2085,9 +2102,87 @@ const tlSettingsTabApi = (() => {
       ctx.effect(() => ctx.locale.register(NS, { zh, en }), "tlrp: settings dictionaries");
       const t = ctx.locale.bind(NS);
 
-      // 设置侧边栏的注入面（hooks/set/unset）。configForms 就位后由 registerCard
-      // 换成真正读写配置的那份；未就位时留一组空实现，页面照常能开。
-      let sectionFace = () => ({ hooks: {}, set: () => {}, unset: () => {} });
+      // TL 工具箱的 hub 直接调用 render()，不经过宿主的 hooks → useXxx 注入转换。
+      // 所以这里留一个稳定的门面 store：底层配置面（configForms 或 remote.settings）
+      // 可以晚到、可以替换，页签始终订阅同一个 store；render 产出的也是会自己订阅的
+      // React 组件，而不是把 {hooks} 面交给宿主展开。
+      let currentFace;
+      let backingOff;
+      const faceListeners = new Set();
+      const emitFace = () => {
+        for (const listener of [...faceListeners]) {
+          try {
+            listener();
+          } catch (error) {
+            ctxLog(error);
+          }
+        }
+      };
+      const setSectionFace = (face) => {
+        const backing = face?.hooks?.tlrp;
+        if (typeof backing?.getSnapshot !== "function" || typeof backing?.subscribe !== "function") return;
+        if (typeof backingOff === "function") {
+          try {
+            backingOff();
+          } catch (error) {
+            ctxLog(error);
+          }
+        }
+        currentFace = face;
+        try {
+          backingOff = backing.subscribe(emitFace);
+        } catch (error) {
+          backingOff = undefined;
+          ctxLog(error);
+        }
+        emitFace();
+      };
+      // 真正的配置面就位之前，用带原因的加载态占位（getSnapshot 返回同一对象，
+      // useSyncExternalStore 才不会因每次新建快照而无限重渲染）。
+      let diagSnapshot = {
+        status: "loading",
+        value: undefined,
+        writable: false,
+        revision: undefined,
+        detail: "启动中：等待 configForms / remote 注入…",
+      };
+      const setDiag = (text) => {
+        diagSnapshot = { ...diagSnapshot, detail: text };
+        if (currentFace === undefined) emitFace();
+      };
+      const hubStore = {
+        getSnapshot: () => (currentFace !== undefined ? currentFace.hooks.tlrp.getSnapshot() : diagSnapshot),
+        subscribe: (listener) => {
+          faceListeners.add(listener);
+          return () => faceListeners.delete(listener);
+        },
+      };
+      const sectionFace = () => ({
+        hooks: { tlrp: hubStore },
+        set: (field, next) => {
+          if (typeof currentFace?.set === "function") currentFace.set(field, next);
+        },
+        unset: (field) => {
+          if (typeof currentFace?.unset === "function") currentFace.unset(field);
+        },
+      });
+      /** TL 工具箱页签：自己订阅门面 store，再按工作室的 props 约定喂快照与写入器。 */
+      function TlrpSettingsTab(props) {
+        const snapshot = react.useSyncExternalStore(hubStore.subscribe, hubStore.getSnapshot, hubStore.getSnapshot);
+        const face = {
+          useTlrp: () => snapshot,
+          set: (field, next) => {
+            if (typeof currentFace?.set === "function") currentFace.set(field, next);
+          },
+          unset: (field) => {
+            if (typeof currentFace?.unset === "function") currentFace.unset(field);
+          },
+        };
+        return h(TlrpSettingsSection, Object.assign({}, face, { t: props?.t ?? t }));
+      }
+
+      // `remote.settings` 与官方设置页同源；它一到手就优先于 configForms 的镜像面。
+      let directFace;
 
       // 设置侧边栏：**与 configForms 无关**，一律交给 TL 工具箱（dsh-plugin-tlsettings）
       // 合流 —— hub 装了就变成一个页签；没装（单独安装 tlrp）时 mountOwnSection 照旧
@@ -2098,8 +2193,8 @@ const tlSettingsTabApi = (() => {
           id: SECTION_ID,
           order: SECTION_ORDER,
           label: () => t("sectionLabel"),
-          // hub 不经过宿主槽位，`t` 得自己补上（槽位那条由 locale: NS 注入）。
-          render: () => h(TlrpSettingsSection, Object.assign({}, sectionFace(), { t })),
+          // hub 不经过宿主槽位：返回自订阅组件，`t` 由 locale: NS 闭包补上。
+          render: () => h(TlrpSettingsTab, { t }),
           mountOwnSection: () =>
             ctx.slots.inject("settings.section", () =>
               ctx.slots.register(
@@ -2126,6 +2221,203 @@ const tlSettingsTabApi = (() => {
       }
 
       /**
+       * 把 configForms 的 controller 包成槽位注入面。
+       * 宿主会把 `hooks.tlrp` 展开成组件侧的 `useTlrp`；这张面一旦缺席，工作室就
+       * 只能落到「不可用」分支，所以它必须尽早接上，而不是等 whileServed 才建。
+       * @param controller - configForms 控制器。
+       * @returns 注入面工厂。
+       */
+      function makeFace(controller) {
+        let cachedSnapshot;
+        let idleSnapshot;
+        const store = {
+          // configForms 的镜像失败时会退成 status:"idle"（view 为空），页面只把它
+          // 当成「加载中」，于是永远停在「正在读取…」。这里把 idle 与空快照还原成
+          // 可读的原因，避免再次靠猜。
+          getSnapshot: () => {
+            const snapshot = controller.getSnapshot();
+            if (snapshot === undefined || snapshot === null || typeof snapshot !== "object") {
+              if (cachedSnapshot !== snapshot) {
+                cachedSnapshot = snapshot;
+                idleSnapshot = { status: "loading", detail: "configForms 控制器没有返回快照" };
+              }
+              return idleSnapshot;
+            }
+            if (snapshot.status === "idle") {
+              if (cachedSnapshot !== snapshot) {
+                cachedSnapshot = snapshot;
+                idleSnapshot = {
+                  ...snapshot,
+                  detail: "configForms 镜像未取到 view（settings.describe 失败或未返回）",
+                };
+              }
+              return idleSnapshot;
+            }
+            cachedSnapshot = snapshot;
+            idleSnapshot = undefined;
+            return snapshot;
+          },
+          subscribe: (listener) => controller.subscribe(listener),
+        };
+        return () => ({
+          hooks: { tlrp: store },
+          set: (field, next) => {
+            Promise.resolve(controller.set(field, next)).catch((error) => ctxLog(error));
+          },
+          unset: (field) => {
+            Promise.resolve(controller.unset(field)).catch((error) => ctxLog(error));
+          },
+        });
+      }
+
+      /**
+       * 直接用生成好的 `ctx.remote.settings` 通道读写配置，不经 configForms 的描述镜像。
+       * 宿主侧就是 `settingsController` 的 describe / mutate，与官方镜像同源，
+       * 因此即便本部署里 `dsh-client-ui-settings` 的镜像一直不来，这里照样能读写，
+       * 失败原因也能落进快照的 detail 供页面显示。
+       * @param settings - 客户端的 `remote.settings` 服务面（必须按完整路径 inject）。
+       * @returns 与 makeFace 同形的读写面。
+       */
+      function makeRemoteFace(settings) {
+        const listeners = new Set();
+        let snapshot = { status: "loading", value: undefined, writable: false, revision: undefined, detail: "" };
+        const emit = () => {
+          for (const listener of listeners) {
+            try {
+              listener();
+            } catch (error) {
+              ctxLog(error);
+            }
+          }
+        };
+        const update = (draft) => {
+          const next = { ...snapshot };
+          draft(next);
+          snapshot = next;
+          emit();
+        };
+        const store = {
+          getSnapshot: () => snapshot,
+          subscribe: (listener) => {
+            listeners.add(listener);
+            return () => listeners.delete(listener);
+          },
+        };
+        let namespace = NAMESPACE_CANDIDATES[0];
+        /** 在 describe 回来的命名空间里挑本插件的：先精确 id，再包含式兜底。 */
+        const pickFrom = (list) => {
+          const named = list.map((entry) => entry?.ns).filter((ns) => typeof ns === "string");
+          return (
+            named.find((ns) => ns === ROW_ID) ??
+            named.find((ns) => ns === `include:${ROW_ID}`) ??
+            named.find((ns) => ns === BUNDLE_NAME) ??
+            named.find((ns) => ns.endsWith(ROW_ID)) ??
+            undefined
+          );
+        };
+        const applyView = (view) => {
+          if (view === undefined || view === null) return false;
+          update((draft) => {
+            draft.status = "ready";
+            draft.value = view.value;
+            if (view.revision !== undefined) draft.revision = view.revision;
+            if (view.writable === true) draft.writable = true;
+            draft.detail = "";
+          });
+          return true;
+        };
+        const describe = () => {
+          if (typeof settings?.describe !== "function") {
+            update((draft) => {
+              draft.status = "error";
+              draft.detail = "ctx.remote.settings 拿不到（客户端 remote 命名空间缺失）";
+            });
+            return;
+          }
+          Promise.resolve()
+            .then(() => settings.describe())
+            .then((response) => {
+              // remote 代理把宿主返回值包成 {ok,value} / {ok:false,error}；兼容裸值。
+              if (response !== null && typeof response === "object" && typeof response.ok === "boolean") {
+                if (!response.ok) {
+                  throw new Error(String(response.error?.message ?? "settings.describe 被宿主拒绝"));
+                }
+                return response.value;
+              }
+              return response;
+            })
+            .then((value) => {
+              const list = Array.isArray(value?.namespaces) ? value.namespaces : [];
+              const found = pickFrom(list);
+              const writable = value?.writable === true;
+              if (found === undefined) {
+                update((draft) => {
+                  draft.status = "unavailable";
+                  draft.writable = writable;
+                  draft.detail = list
+                    .map((entry) => entry?.ns)
+                    .filter((ns) => typeof ns === "string")
+                    .slice(0, 4)
+                    .join(" / ");
+                });
+                return;
+              }
+              namespace = found;
+              const view = list.find((entry) => entry?.ns === found);
+              update((draft) => {
+                draft.writable = writable || view?.writable === true;
+                draft.revision = view?.revision;
+              });
+              applyView(view);
+            })
+            .catch((error) => {
+              update((draft) => {
+                draft.status = "error";
+                draft.detail = String(error?.message ?? error);
+              });
+            });
+        };
+        const write = (ops) => {
+          if (typeof settings?.mutate !== "function") return;
+          Promise.resolve()
+            .then(() => settings.mutate(namespace, ops, snapshot.revision))
+            .then((response) => {
+              if (response?.ok === false) {
+                update((draft) => {
+                  draft.detail = "写入被宿主拒绝";
+                });
+                return;
+              }
+              if (response !== null && typeof response === "object" && response.ok === true) {
+                applyView(response.value);
+              } else {
+                applyView(response);
+              }
+            })
+            .catch((error) => {
+              update((draft) => {
+                draft.detail = String(error?.message ?? error);
+              });
+            });
+        };
+        describe();
+        // RPC 挂起时页面只会干等，所以给 describe 一个看门狗：2 秒还没落地就把
+        // 「挂起」这件事写进 detail，与「服务缺失」「命名空间不存在」区分开。
+        setTimeout(() => {
+          if (snapshot.status === "loading") {
+            update((draft) => {
+              draft.detail = "settings.describe() 超过 2s 未返回（RPC 挂起）";
+            });
+          }
+        }, 2000);
+        return () => ({
+          hooks: { tlrp: store },
+          set: (field, next) => write([{ op: "set", path: [field], value: next }]),
+          unset: (field) => write([{ op: "unset", path: [field] }]),
+        });
+      }
+
+      /**
        * 一旦宿主服出任一候选命名空间，就注册配置卡。
        * @param forms - configForms 服务。
        * @returns 注册函数，交给 whileServed。
@@ -2133,20 +2425,7 @@ const tlSettingsTabApi = (() => {
       function registerCard(forms) {
         return (served) => {
           const namespace = pickNamespace(forms, served);
-          const controller = forms.get(namespace);
-          const store = {
-            getSnapshot: () => controller.getSnapshot(),
-            subscribe: (listener) => controller.subscribe(listener),
-          };
-          const face = () => ({
-            hooks: { tlrp: store },
-            set: (field, next) => {
-              Promise.resolve(controller.set(field, next)).catch((error) => ctxLog(error));
-            },
-            unset: (field) => {
-              Promise.resolve(controller.unset(field)).catch((error) => ctxLog(error));
-            },
-          });
+          const face = makeFace(forms.get(namespace));
           // 插件页分两处渲染同一张卡：bundle 页（键 = 包名）与
           // bundle 声明的行配置页（键 = <包名>#<行 id>）。
           const cells = [
@@ -2175,7 +2454,8 @@ const tlSettingsTabApi = (() => {
           }
           // 设置侧边栏那条已经在 apply 里发布（与 configForms 解耦），这里只把
           // 真正的配置读写面接上去，页签内容随 configForms 就位而具备数据。
-          sectionFace = face;
+          // makeFace 返回的是给 configForms 槽位注入用的工厂；hub 需要的是真正的面对象。
+          setSectionFace(face());
           return () => offs.forEach((off) => off());
         };
       }
@@ -2184,7 +2464,29 @@ const tlSettingsTabApi = (() => {
       let disposer = () => {};
       const bind = (forms) => {
         if (forms === undefined || forms === null || typeof forms.whileServed !== "function") return;
-        disposer = forms.whileServed(NAMESPACE_CANDIDATES, registerCard(forms));
+        /** 有 remote 就用 remote 直连面，没有才退回 configForms 的镜像面。 */
+        const faceFor = (served) => {
+          if (directFace !== undefined) return directFace;
+          return makeFace(forms.get(pickNamespace(forms, served)));
+        };
+        // 先用当前已知的命名空间立刻接上真正的读写面：描述镜像（remote →
+        // settings.describe）可能比槽位注册晚到，也可能这一轮根本不到；controller
+        // 自己会从 loading 走到 ready，而把替身面长期留在页面上才是真正的问题。
+        try {
+          setSectionFace(faceFor()());
+        } catch (error) {
+          ctxLog(error);
+        }
+        disposer = forms.whileServed(NAMESPACE_CANDIDATES, (served) => {
+          const off = registerCard(forms)(served);
+          // 精修：命名空间真服出来以后，按它的正式 id 再对一次面。
+          try {
+              setSectionFace(faceFor(served)());
+          } catch (error) {
+            ctxLog(error);
+          }
+          return off;
+        });
       };
       // cordis 的 inject(deps, callback) 会把 callback 当作子插件体调用，
       // 收到的是**子上下文**（ctx, config），服务挂在 ctx.<name> 上，
@@ -2192,6 +2494,35 @@ const tlSettingsTabApi = (() => {
       if (typeof ctx.inject === "function") {
         ctx.inject(["configForms"], (inner) => {
           bind(inner?.configForms);
+        });
+        // configForms 只是官方的一条镜像式封装；真正干活的 `remote.settings`
+        // 与它同源，不需要镜像先就位。
+        // **只声明 `remote` 这一个真实服务名**：`.settings` 是它上面的普通属性
+        // （命名空间由 api-remotes 在 `$mount` 时挂上去），不是独立服务。实测
+        // 把 `remote.settings` 写进 inject 列表会让 cordis 一直等这个服务，
+        // 回调永不触发（页面就永远停在「正在读取」）；而只注入 `remote` 时读
+        // `inner.remote.settings` 不会抛。服务面缺失由 makeRemoteFace 落进 detail。
+        ctx.inject(["remote"], (inner) => {
+          let settings;
+          try {
+            settings = inner?.remote?.settings;
+          } catch (error) {
+            ctxLog(error);
+            setDiag(`remote 已注入但读 .settings 抛错：${String(error?.message ?? error)}`);
+            return;
+          }
+          if (settings === undefined || settings === null) {
+            setDiag("remote.settings 不存在（api-remotes 没挂这个命名空间）");
+            return;
+          }
+          setDiag(`remote.settings 就位，describe=${typeof settings.describe}`);
+          try {
+            directFace = makeRemoteFace(settings);
+            setSectionFace(directFace());
+          } catch (error) {
+            ctxLog(error);
+            setDiag(`装配 remote 面失败：${String(error?.message ?? error)}`);
+          }
         });
       } else {
         bind();

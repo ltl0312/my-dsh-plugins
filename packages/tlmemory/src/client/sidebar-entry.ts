@@ -74,6 +74,8 @@ export function sidebarRoot(doc: Document): HTMLElement | undefined {
   // 现行 shell 的结构是 column > wrapper > root（logoRow 的持有者）。
   // 优先取 logoRow 的父元素——那才是真正的侧栏 UI 根；旧 shell 退化为首个子元素。
   const logoOwner = column.querySelector<HTMLElement>('[class*="logoRow"]')?.parentElement
+    // 兜底：某些 shell 版本没有 logoRow，但 New Session 行一定在 UI 根之下。
+    ?? column.querySelector<HTMLElement>('[class*="newSessionRow"]')?.parentElement
   return logoOwner ?? (column.firstElementChild as HTMLElement | undefined)
 }
 
@@ -87,14 +89,37 @@ export function newSessionButton(root: HTMLElement): HTMLButtonElement | undefin
   return undefined
 }
 
+/**
+ * 把 New Session 按钮归一到「root 的直接子元素」——也就是它所在的那一整行。
+ *
+ * 不同 shell 版本的包装层数不同，不能写死某个类名：
+ *   * 0.1.x：按钮就是 root 的直接子按钮；
+ *   * 0.2.x：按钮包在 `logoRow` 里，`logoRow` 才是 root 的直接子元素；
+ *   * 0.3.0：按钮搬进独立的 `newSessionRow` 容器（`logoRow` 只留品牌与折叠键），
+ *     于是 `button.nextElementSibling` 为 null —— 直接拿按钮当锚点会把入口行
+ *     `insertBefore(entry, null)` 追加到侧栏最末尾（记忆看板掉到用户行下面的
+ *     事故根因）。
+ * 逐级向上走到 root 的直接子元素，任何版本的包装都自动归一到同一行。
+ *
+ * @param root - 侧栏 UI 根（`sidebarRoot` 的返回值）
+ * @param button - New Session 按钮
+ * @returns root 的直接子元素；按钮不在 root 内时原样返回按钮
+ */
+export function anchorBase(root: HTMLElement, button: HTMLButtonElement): Element {
+  let node: Element = button
+  while (node.parentElement !== null && node.parentElement !== root) {
+    node = node.parentElement
+  }
+  return node
+}
+
 /** 计算入口行的插入锚点（family 为空时退回到 New Session 行之后） */
 export function resolveEntryAnchor(
   root: HTMLElement,
   button: HTMLButtonElement,
   options: Pick<SidebarEntryOptions, 'familySelectors' | 'position'>,
 ): Element | null {
-  const row = button.closest('[class*="logoRow"]')
-  const base = row !== null && row.parentElement === root ? row : button
+  const base = anchorBase(root, button)
   const family = Array.from(root.children).filter(
     (el): el is HTMLElement => el instanceof HTMLElement && el.matches(options.familySelectors.join(', ')),
   )

@@ -216,7 +216,7 @@ window.__ModuleLoader__.load({
       function sidebarRoot(doc) {
         const column = doc.querySelector(SIDEBAR_COLUMN_SELECTOR);
         if (column === null) return void 0;
-        const logoOwner = column.querySelector('[class*="logoRow"]')?.parentElement;
+        const logoOwner = column.querySelector('[class*="logoRow"]')?.parentElement ?? column.querySelector('[class*="newSessionRow"]')?.parentElement;
         return logoOwner ?? column.firstElementChild;
       }
       function newSessionButton(root) {
@@ -227,9 +227,15 @@ window.__ModuleLoader__.load({
         }
         return void 0;
       }
+      function anchorBase(root, button) {
+        let node = button;
+        while (node.parentElement !== null && node.parentElement !== root) {
+          node = node.parentElement;
+        }
+        return node;
+      }
       function resolveEntryAnchor(root, button, options) {
-        const row = button.closest('[class*="logoRow"]');
-        const base = row !== null && row.parentElement === root ? row : button;
+        const base = anchorBase(root, button);
         const family = Array.from(root.children).filter(
           (el) => el instanceof HTMLElement && el.matches(options.familySelectors.join(", "))
         );
