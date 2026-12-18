@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Workspace Memory · Prime Memory Workspace",
+    "description": "Read-only companion panel for dsh-prime-memory: browse memory records isolated by workspace, with global records in their own bucket, filter by keyword/type/retired, and export CSV per workspace."
+  }
+}

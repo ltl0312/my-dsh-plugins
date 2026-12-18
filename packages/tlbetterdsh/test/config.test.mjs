@@ -219,14 +219,11 @@ test('iconNameFor：已知 id 映射到内置图标，未知 id 用圆点兜底'
   assert.equal(api.iconNameFor('whatever'), 'dot')
 })
 
-/* ---------- 刷新按钮 ---------- */
+/* ---------- 保留 id 与已移除的刷新按钮 ---------- */
 
-test('刷新按钮是保留 id：不进配置，也就不参与排序与持久化', () => {
-  assert.equal(api.REFRESH_ID, 'tlbd:refresh')
-  assert.equal(api.REFRESH_LABEL, '刷新')
+test('保留 id：自身入口不进配置，也就不参与排序与持久化', () => {
   const parsed = api.parseConfig({
     items: [
-      { id: api.REFRESH_ID, order: 0, isCollapsed: true },
       { id: api.SELF_ID, order: 1 },
       { id: 'plugins', order: 2 },
     ],
@@ -234,30 +231,17 @@ test('刷新按钮是保留 id：不进配置，也就不参与排序与持久�
   assert.deepEqual(parsed.items.map((item) => item.id), ['plugins'])
   // 合并时即便宿主把保留 id 塞进发现列表，也会被剔除
   const merged = api.mergeItems(
-    [{ id: api.REFRESH_ID, label: '刷新', order: 0 }, { id: 'ssh', label: 'SSH', order: 1 }],
+    [{ id: api.SELF_ID, label: '收纳', order: 0 }, { id: 'ssh', label: 'SSH', order: 1 }],
     [],
     [],
   )
   assert.deepEqual(merged.map((item) => item.id), ['ssh'])
 })
 
-test('requestReload：每次调用触发一次，异常不外抛，可复位实现', () => {
-  let calls = 0
-  api.setReloadImpl(() => {
-    calls += 1
-  })
-  api.requestReload()
-  api.requestReload()
-  assert.equal(calls, 2)
-
-  api.setReloadImpl(() => {
-    throw new Error('boom')
-  })
-  assert.doesNotThrow(() => api.requestReload())
-
-  // 传非法值应回落到默认实现（不执行任何自定义动作）
-  api.setReloadImpl(null)
-  assert.equal(typeof api.defaultReload, 'function')
+test('刷新按钮已移除：内部接口不再暴露刷新入口', () => {
+  for (const key of ['REFRESH_ID', 'REFRESH_LABEL', 'HEADER_SLOT', 'requestReload', 'setReloadImpl', 'defaultReload']) {
+    assert.equal(api[key], undefined, key + ' 不应再导出')
+  }
 })
 
 /* ---------------------------------------------------------------- *

@@ -32,14 +32,6 @@ const PLUGIN_NAME = 'tlrp'
 const PACKAGE_NAME = 'dsh-plugin-tlrp'
 const VERSION = '0.3.0'
 
-/**
- * 记忆桥：只读直连 tlmemory 的 SQLite（见 lib/memory-bridge.cjs 顶部说明）。
- * 单独 require 而不是用 ctx 服务，是为了让 tlrp 在「tlmemory 没装 / 版本过旧 /
- * 宿主 Node 没有 node:sqlite」这三种情况下依然能完整工作 —— 只是少一段注入。
- */
-const memoryBridge = require('./memory-bridge.cjs')
-
-
 /* ────────────────────────────── 默认值 ────────────────────────────── */
 
 /** Auto 模式下判定为 work 态的关键词（单条正则，可用 | 连接）。 */
@@ -58,14 +50,14 @@ const DEFAULT_BLOCKED_TOOL_PATTERNS = [
 ]
 
 /** 无论 RP/WORK 都放行的工具名模式（allow 语义，优先级高于 deny）。 */
-const DEFAULT_ALLOWED_TOOL_PATTERNS = ['^tlmemory_', '^ask_user_question$', '^schedule_']
+const DEFAULT_ALLOWED_TOOL_PATTERNS = ['^memory_', '^ask_user_question$', '^schedule_']
 
 /** RP 态放行白名单的默认值（逗号分隔，命中前缀即放行）。 */
-const DEFAULT_RP_ALLOWED_TOOLS = 'tlmemory, ask_user_question, schedule'
+const DEFAULT_RP_ALLOWED_TOOLS = 'memory, ask_user_question, schedule'
 
 /**
  * 把设置面板里编辑的工具白名单（逗号/顿号/空格分隔的工具名或前缀）编译成
- * 前缀正则：`tlmemory` → `^tlmemory`。非法字符按字面量转义，绝不抛出。
+ * 前缀正则：`memory` → `^memory`。非法字符按字面量转义，绝不抛出。
  * @param {unknown} raw
  * @returns {string[]}
  */
@@ -188,7 +180,7 @@ const DEFAULT_MODES = [
     autoPriority: 80,
     directivePrompt: SAM_DIRECTIVE_PROMPT,
     toolPolicy: 'allow_all',
-    allowedTools: 'tlmemory, ask_user_question, schedule',
+    allowedTools: 'memory, ask_user_question, schedule',
     injectCharacterPersona: true,
     enableStatusFooter: true,
     statusFooterOverride: SAM_STATUS_FOOTER,
@@ -203,7 +195,7 @@ const DEFAULT_MODES = [
     autoPriority: 60,
     directivePrompt: SLEEP_DIRECTIVE_PROMPT,
     toolPolicy: 'whitelist_only',
-    allowedTools: 'tlmemory, ask_user_question, schedule',
+    allowedTools: 'memory, ask_user_question, schedule',
     injectCharacterPersona: true,
     enableStatusFooter: true,
     statusFooterOverride: '',
@@ -1119,13 +1111,6 @@ function renderRpDirective(context) {
   } else {
     blocks.push('', '### 状态面板', '- 本次部署关闭了状态面板：不要输出底部面板，正文说完就停。')
   }
-  blocks.push(
-    '',
-    '### 记忆写入（tlmemory 分区铁律，RP 段）',
-    `- 本轮出现的重要互动、约定、情绪转折、剧情状态偏移：用 \`tlmemory_save\` 写入 \`/rp/${asString(character.id, 'firefly')}/...\`；同一主题**复用同一 path**，让 upsert 自动收敛，不要不断堆新行。`,
-    '- keywords 与 tags 各给 3~5 个 ≥3 字的词（trigram 索引对 <3 字不可见，短词留给正文表达）。',
-    '- 情感、羁绊、约定不进 `/work/`；服务器与技术结论不进 `/rp/`。写之前先想清楚这条属于哪个分区。',
-  )
   if (triggers.length > 0) {
     blocks.push('', '### 本轮命中的设定注入（优先级高于一般描写，必须自然融入）')
     for (const trigger of triggers) blocks.push(`- [${trigger.id}]`, trigger.injectText)
@@ -1149,10 +1134,6 @@ function renderWorkDirective(context) {
     '- 不用斜体动作描写，不用语气词堆叠。',
     '- 称呼仍然用对方的专属称谓（' + asString(character.userTitle, '对方') + '），但语气干练。',
     '',
-    '### 记忆写入（tlmemory 分区铁律，WORK 段）',
-    '- 本轮产生的技术结论、端口/路径/版本/踩坑：用 `tlmemory_save` 写入 `/work/...`；同一主题复用同一 path 让 upsert 收敛。',
-    '- keywords 与 tags 各给 3~5 个 ≥3 字的词（如 `端口冲突`、`asar解包`、`插件挂载`），不要写「重要」「日常」这类搜不到的泛词。',
-    '- 情感与角色扮演内容不进 `/work/`。',
   ].join('\n')
 }
 
@@ -1169,25 +1150,6 @@ function toolPolicyText(mode) {
     return list ? `本形态只放行白名单工具：${list}；其余工具调用会被物理拦截，不要重试也不要换个同类工具再试。` : '本形态白名单为空，除全局常放行工具外一律拦截。'
   }
   return '本形态不限制工具使用。'
-}
-
-/** 形态的记忆写入指引：family 为 work 时走 work 分区，其余走角色 rp 分区。 */
-function memoryPolicyText(context) {
-  const characterId = asString(context.character?.id, 'firefly')
-  if (context.modeDef?.family === 'work') {
-    return [
-      '### 记忆写入（tlmemory 分区铁律，WORK 段）',
-      '- 本轮产生的技术结论、端口/路径/版本/踩坑：用 `tlmemory_save` 写入 `/work/...`；同一主题复用同一 path 让 upsert 收敛。',
-      '- keywords 与 tags 各给 3~5 个 ≥3 字的词（如 `端口冲突`、`asar解包`、`插件挂载`），不要写「重要」「日常」这类搜不到的泛词。',
-      '- 情感与角色扮演内容不进 `/work/`。',
-    ].join('\n')
-  }
-  return [
-    '### 记忆写入（tlmemory 分区铁律，RP 段）',
-    `- 本轮出现的重要互动、约定、情绪转折、剧情状态偏移：用 \`tlmemory_save\` 写入 \`/rp/${characterId}/...\`；同一主题**复用同一 path**，让 upsert 自动收敛。`,
-    '- keywords 与 tags 各给 3~5 个 ≥3 字的词（trigram 索引对 <3 字不可见，短词留给正文表达）。',
-    '- 情感、羁绊、约定不进 `/work/`；服务器与技术结论不进 `/rp/`。',
-  ].join('\n')
 }
 
 /**
@@ -1219,7 +1181,6 @@ function renderCustomDirective(context, mode) {
     blocks.push('', '### 本轮命中的设定注入（优先级高于一般描写，必须自然融入）')
     for (const trigger of triggers) blocks.push(`- [${trigger.id}]`, trigger.injectText)
   }
-  blocks.push('', memoryPolicyText(context))
   return blocks.join('\n')
 }
 
@@ -1260,7 +1221,7 @@ function renderOffDirective() {
 
 /** 本轮尾部实时状态块，作为动态 runtime context 注入到上下文尾部。 */
 function renderTurnContext(context) {
-  const { mode, character, scene, now, cwd, triggers, footerEnabled, footerLabel, reason, memory } = context
+  const { mode, character, scene, now, cwd, triggers, footerEnabled, footerLabel, reason } = context
   // 允许调用方只给 mode id：能从 modes 或内置默认形态里把形态定义找回来。
   const modeDef =
     context.modeDef ?? findMode(normalizeModes(context.modes), mode) ?? findMode(DEFAULT_MODES, mode)
@@ -1317,10 +1278,6 @@ function renderTurnContext(context) {
     for (const trigger of triggers) lines.push(`- [${trigger.id}] ${trigger.injectText}`)
   } else {
     lines.push('', '### 本轮命中设定：无')
-  }
-  // 记忆桥内容放在最贴近本轮消息的位置：这是本轮唯一保证「实时」的记忆视图。
-  if (memory && memory.text) {
-    lines.push('', memory.text)
   }
   return lines.join('\n')
 }
@@ -1446,7 +1403,6 @@ function snapshot(state, agent, overrides = {}) {
   const cwd = safeCwd()
 
   if (!enabled) {
-    const memory = { text: '', pinned: [], hits: [], degraded: 'disabled', scopeTable: [] }
     return {
       enabled,
       mode: 'off',
@@ -1462,7 +1418,6 @@ function snapshot(state, agent, overrides = {}) {
       now,
       cwd,
       turnText: '',
-      memory,
       style: { on: false, dialog: false, source: 'global', block: '', stickerCount: 0, galleryCount: 0 },
     }
   }
@@ -1484,16 +1439,6 @@ function snapshot(state, agent, overrides = {}) {
     family === 'work'
       ? []
       : matchTriggers(turnText, scopeTriggers(triggersAll, character.id), Number(read('maxTriggerInjections') ?? 3))
-  // 记忆桥：工作族实时读 work/core，其余形态读当前角色的 rp/lore/core。
-  // 失败与缺失一律降级成空文本，绝不让记忆层影响对话本身。
-  const memory = asBool(read('enableMemoryBridge'), true)
-    ? memoryBridge.readMemoryContext({
-        characterId: character.id,
-        mode: family === 'work' ? 'work' : 'rp',
-        text: turnText,
-        dbPath: asString(read('memoryDbPath'), ''),
-      })
-    : { text: '', pinned: [], hits: [], degraded: 'disabled', scopeTable: [] }
   // 风格层：会话覆盖 > 形态自身 > 全局默认；关掉时连目录都不扫，省 IO。
   const styleResolved = resolveStyleLayer({
     modeLayer: modeDef?.styleLayer,
@@ -1541,7 +1486,6 @@ function snapshot(state, agent, overrides = {}) {
     now,
     cwd,
     turnText,
-    memory,
     style,
   }
 }
@@ -1636,15 +1580,11 @@ function createPlugin() {
         case 'allowedToolPatterns':
           return asArray(live(config.allowedToolPatterns, DEFAULT_ALLOWED_TOOL_PATTERNS))
         case 'rpAllowedTools':
-          return compileToolWhitelist(live(config.rpAllowedTools, 'tlmemory'))
+          return compileToolWhitelist(live(config.rpAllowedTools, 'memory'))
         case 'maxTriggerInjections': {
           const value = Number(live(config.maxTriggerInjections, 3))
           return Number.isFinite(value) && value > 0 ? Math.min(8, Math.floor(value)) : 3
         }
-        case 'enableMemoryBridge':
-          return asBool(live(config.enableMemoryBridge, undefined), true)
-        case 'memoryDbPath':
-          return asString(live(config.memoryDbPath, ''), '')
         case 'activeProfileEntryId':
           return asString(live(config.activeProfileEntryId, undefined), PACKAGE_NAME)
         default:
@@ -1999,7 +1939,7 @@ function createPlugin() {
     const toolBlockReason = (toolName, modeDef) => {
       const name = asString(toolName, '')
       if (!name) return undefined
-      // 全局常放行（tlmemory / ask_user_question / schedule 等）任何形态都不拦。
+      // 全局常放行（memory_ / ask_user_question / schedule 等）任何形态都不拦。
       if (matchesAny(name, asArray(read('allowedToolPatterns')))) return undefined
       const policy = asString(modeDef?.toolPolicy, 'allow_all')
       const label = asString(modeDef?.name, asString(modeDef?.id, '当前形态'))
@@ -2373,17 +2313,6 @@ function createPlugin() {
         }),
         'tlrp.variable.directive',
       )
-      // 记忆桥文本：默认已由 renderTurnContext 在上下文尾部注入；这里同时暴露成
-      // 变量，方便自定义 coreSectionText 时把它放进主系统提示。
-      child.effect(
-        () => tryVariable('tlrp_memory_context', (context) => {
-          const current = snap(context?.agent)
-          if (current.mode === 'off') return ''
-          return asString(current.memory?.text, '')
-        }),
-        'tlrp.variable.memory',
-      )
-
       // {{now}} / {{cwd}}：prompt-clock 可能已注册，先试再让位。
       if (asString(read('registerNowVariable'), 'auto') !== 'off') {
         child.effect(
@@ -2502,7 +2431,7 @@ function createPlugin() {
 
 /** 只保留 tlrp 自己认识的占位符，其余 {{x}} 中和掉，避免 unknown prompt variable。 */
 function sanitizeTemplate(text) {
-  const allowed = new Set(['now', 'cwd', 'tlrp_character', 'tlrp_directive', 'tlrp_memory_context'])
+  const allowed = new Set(['now', 'cwd', 'tlrp_character', 'tlrp_directive'])
   return String(text ?? '').replace(/\{\{([A-Za-z0-9_]+)\}\}/g, (whole, key) => (allowed.has(key) ? whole : `〔${key}〕`))
 }
 
@@ -2629,7 +2558,6 @@ module.exports = {
   renderFooterTemplate,
   footerTemplateOf,
   toolPolicyText,
-  memoryPolicyText,
   renderRpDirective,
   renderWorkDirective,
   renderCustomDirective,

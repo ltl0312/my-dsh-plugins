@@ -56,19 +56,23 @@ var __tlembed_client_exports = (() => {
   var SETTINGS_SECTION_ID = "tlembed";
   var SETTINGS_SECTION_ORDER = 32;
   var SETTINGS_LOCALE_NS = "tlembed";
-  var CHANNEL_MODES = ["hybrid", "vec", "fts", "off"];
   var FIELD_ORDER = [
-    { key: "mode", type: "mode" },
     { key: "enabled", type: "boolean" },
+    { key: "port", type: "number" },
     { key: "modelDir", type: "string" },
     { key: "pythonPath", type: "string" },
+    { key: "sidecarScript", type: "string" },
     { key: "idleTimeoutSec", type: "number" },
     { key: "threads", type: "number" },
-    { key: "topK", type: "number" },
-    { key: "minScore", type: "number" },
     { key: "maxRestarts", type: "number" },
     { key: "autoStart", type: "boolean" }
   ];
+  var NUMERIC_RANGES = {
+    port: { min: 1, max: 65535, integer: true },
+    idleTimeoutSec: { min: 30, max: 86400, integer: true },
+    threads: { min: 1, max: 8, integer: true },
+    maxRestarts: { min: 0, max: 10, integer: true }
+  };
   function isRecord(value) {
     return value !== null && typeof value === "object" && !Array.isArray(value);
   }
@@ -160,11 +164,6 @@ var __tlembed_client_exports = (() => {
         continue;
       }
       const text = String(next).trim();
-      if (field.type === "mode") {
-        if (!CHANNEL_MODES.includes(text)) return { patch: {}, unset: [], invalid: field.key };
-        patch[field.key] = text;
-        continue;
-      }
       if (field.type === "string") {
         if (text === "") unset.push(field.key);
         else patch[field.key] = text;
@@ -172,6 +171,11 @@ var __tlembed_client_exports = (() => {
       }
       const parsed = Number(text);
       if (text === "" || !Number.isFinite(parsed)) return { patch: {}, unset: [], invalid: field.key };
+      const range = NUMERIC_RANGES[field.key];
+      if (range !== void 0) {
+        if (range.integer && !Number.isInteger(parsed)) return { patch: {}, unset: [], invalid: field.key };
+        if (parsed < range.min || parsed > range.max) return { patch: {}, unset: [], invalid: field.key };
+      }
       patch[field.key] = parsed;
     }
     return { patch, unset };
@@ -185,24 +189,12 @@ var __tlembed_client_exports = (() => {
     }
     return next;
   }
-  function reindexOp(now = Date.now()) {
-    return { op: "set", path: ["reindexRequestAt"], value: now };
-  }
 
   // src/client/i18n.ts
   var zh = {
-    nav: "\u5411\u91CF\u68C0\u7D22",
-    title: "\u5411\u91CF\u68C0\u7D22\uFF08tlembed\uFF09",
-    subtitle: "\u628A\u8BED\u4E49\u901A\u9053\u6302\u5230 tlmemory \u7684\u53EC\u56DE\u4E0A\uFF1AFTS \u4ECD\u662F\u4E3B\u901A\u9053\uFF0C\u5411\u91CF\u53EA\u8865\u300C\u540C\u4E49\u8BCD/\u6539\u5199\u540E\u4ECD\u8BE5\u547D\u4E2D\u7684\u8BB0\u5FC6\u300D\u3002\u4FA7\u8F66\u4E0D\u53EF\u7528\u65F6\u81EA\u52A8\u9000\u56DE\u7EAF FTS\uFF0C\u4E0D\u62A5\u9519\u3002",
-    mode: "\u901A\u9053\u6A21\u5F0F",
-    mode_hybrid: "\u6DF7\u5408\uFF08FTS + \u5411\u91CF\uFF09",
-    mode_vec: "\u4EC5\u5411\u91CF",
-    mode_fts: "\u4EC5 FTS",
-    mode_off: "\u5173\u95ED",
-    mode_note_hybrid: "\u63A8\u8350\uFF1A\u4E24\u8DEF\u5404\u53D6\u524D\u82E5\u5E72\u6761\uFF0C\u7528 RRF \u878D\u5408\u540E\u4ECD\u6309\u539F\u6709\u7684\u5F3A\u5316\u6B21\u6570/\u7F6E\u9876/\u5DE5\u7A0B\u504F\u7F6E\u6392\u5E8F\u3002",
-    mode_note_vec: "\u53EA\u5728\u5411\u91CF\u547D\u4E2D\u91CC\u6311\uFF1B\u77ED\u8BCD\uFF08\u4E0D\u8DB3 3 \u5B57\uFF09\u4E5F\u80FD\u547D\u4E2D\uFF0C\u4F46\u4F1A\u5931\u53BB\u5B57\u9762\u7CBE\u786E\u5339\u914D\u7684\u5F3A\u5EA6\u3002",
-    mode_note_fts: "\u5B8C\u5168\u56DE\u5230\u6539\u9020\u524D\u7684\u884C\u4E3A\u3002\u7B49\u4EF7\u4E8E\u4E0D\u88C5\u672C\u63D2\u4EF6\uFF08\u4F46\u4FA7\u8F66\u4ECD\u4F1A\u88AB\u542F\u52A8\uFF09\u3002",
-    mode_note_off: "\u4E0D\u542F\u52A8\u4FA7\u8F66\u3001\u4E0D\u6CE8\u518C\u63D0\u4F9B\u65B9\uFF0Ctlmemory \u5B8C\u5168\u6309 FTS \u5DE5\u4F5C\u3002",
+    nav: "\u672C\u5730\u5D4C\u5165\u540E\u7AEF",
+    title: "\u672C\u5730\u5D4C\u5165\u540E\u7AEF\uFF08tlembed\uFF09",
+    subtitle: "\u628A bge \u4E2D\u6587\u5D4C\u5165\u6A21\u578B\u4EE5 OpenAI \u517C\u5BB9\u63A5\u53E3\u66B4\u9732\u5728\u672C\u673A\u56DE\u73AF\u5730\u5740\u4E0A\uFF1APOST /v1/embeddings\u3002\u8C03\u7528\u65B9 dsh-prime-memory \u7528\u5B83\u751F\u6210\u8BB0\u5FC6\u5411\u91CF\uFF0C\u7D22\u5F15\u4E0E\u91CD\u5D4C\u7531\u8C03\u7528\u65B9\u81EA\u5DF1\u7BA1\u7406\u3002",
     loading: "\u6B63\u5728\u8BFB\u53D6\u8BBE\u7F6E\u2026",
     load_failed: "\u8BFB\u53D6\u8BBE\u7F6E\u5931\u8D25\uFF1A{reason}",
     namespace_missing: "\u6CA1\u6709\u627E\u5230\u672C\u63D2\u4EF6\u7684\u8BBE\u7F6E\u547D\u540D\u7A7A\u95F4\uFF08{ns}\uFF09\uFF0C\u5BBF\u4E3B\u53EF\u80FD\u6CA1\u6709\u52A0\u8F7D tlembed\u3002",
@@ -210,47 +202,37 @@ var __tlembed_client_exports = (() => {
     save: "\u4FDD\u5B58",
     saving: "\u4FDD\u5B58\u4E2D\u2026",
     reset: "\u6062\u590D\u9ED8\u8BA4\u503C",
-    reindex: "\u91CD\u5EFA\u5411\u91CF\u7D22\u5F15",
-    reindexing: "\u5DF2\u53D1\u51FA\u91CD\u5EFA\u8BF7\u6C42\u2026",
-    reindex_sent: "\u91CD\u5EFA\u8BF7\u6C42\u5DF2\u5199\u5165\u914D\u7F6E\uFF1B\u5BBF\u4E3B\u91CD\u8F7D\u63D2\u4EF6\u540E\u4F1A\u81EA\u52A8\u6267\u884C\u4E00\u6B21\uFF08\u7ED3\u679C\u89C1\u65E5\u5FD7\u6216 tlembed_status\uFF09\u3002",
-    saved: "\u5DF2\u4FDD\u5B58\u3002\u6A21\u5F0F/\u8DEF\u5F84\u7C7B\u6539\u52A8\u4F1A\u8BA9\u5BBF\u4E3B\u91CD\u65B0\u52A0\u8F7D\u672C\u63D2\u4EF6\u3002",
+    saved: "\u5DF2\u4FDD\u5B58\u3002\u7AEF\u53E3\u3001\u6A21\u578B\u6216\u8DEF\u5F84\u7C7B\u6539\u52A8\u4F1A\u5728\u5BBF\u4E3B\u91CD\u65B0\u52A0\u8F7D\u672C\u63D2\u4EF6\u540E\u751F\u6548\u3002",
     conflict: "\u8BBE\u7F6E\u5DF2\u88AB\u522B\u5904\u4FEE\u6539\uFF0C\u5DF2\u91CD\u65B0\u8BFB\u53D6\uFF0C\u8BF7\u518D\u4FDD\u5B58\u4E00\u6B21\u3002",
-    invalid: "\u300C{field}\u300D\u4E0D\u662F\u6709\u6548\u6570\u5B57\uFF0C\u672A\u4FDD\u5B58\u3002",
+    invalid: "\u300C{field}\u300D\u4E0D\u662F\u6709\u6548\u6570\u5B57\u6216\u8D85\u51FA\u5141\u8BB8\u8303\u56F4\uFF0C\u672A\u4FDD\u5B58\u3002",
     unchanged: "\u6CA1\u6709\u6539\u52A8\u3002",
     status_title: "\u8FD0\u884C\u72B6\u6001",
-    status_hint: "\u8FD9\u91CC\u662F\u914D\u7F6E\uFF1B\u4FA7\u8F66\u662F\u5426\u771F\u7684\u5728\u8DD1\u8981\u770B\u8FD0\u884C\u6001\u3002\u7528 tlembed_status \u5DE5\u5177\u67E5\u8BE2\uFF08restart=true \u53EF\u91CD\u542F\u4FA7\u8F66\uFF09\u3002",
+    status_hint: "\u8FD9\u4E00\u9875\u53EA\u6539\u914D\u7F6E\uFF1B\u7AEF\u53E3\u662F\u5426\u771F\u7684\u5728\u76D1\u542C\u3001\u4FA7\u8F66\u662F\u5426\u5C31\u7EEA\u3001\u6A21\u578B\u4E0E\u7EF4\u5EA6\u662F\u591A\u5C11\uFF0C\u7528 tlembed_status \u5DE5\u5177\u67E5\u8BE2\uFF08restart=true \u91CD\u542F\u4FA7\u8F66\u5E76\u91CD\u8BD5\u76D1\u542C\uFF0Cprobe=true \u8D70\u4E00\u6B21\u771F\u5B9E HTTP \u5D4C\u5165\u81EA\u68C0\uFF09\u3002",
+    status_prime_hint: "\u8C03\u7528\u65B9 dsh-prime-memory \u7684 embedding \u914D\u7F6E\uFF1AbaseUrl=http://127.0.0.1:<\u7AEF\u53E3>/v1\uFF08\u9ED8\u8BA4\u7AEF\u53E3 17890\uFF09\uFF0Cmodel \u7528 bge \u6A21\u578B\u8EAB\u4EFD\uFF08\u9ED8\u8BA4 bge-small-zh-v1.5\uFF09\uFF0Cdimensions \u4E0E\u6A21\u578B\u8F93\u51FA\u7EF4\u5EA6\u4E00\u81F4\uFF08\u9ED8\u8BA4 512\uFF09\uFF0C\u65E0\u9700 apiKey\u3002\u8FD9\u4E9B\u662F\u8C03\u7528\u65B9\u7684\u914D\u7F6E\u952E\uFF0C\u4E0D\u5728\u672C\u9875\u4FEE\u6539\u3002",
     field_enabled: "\u542F\u7528\u63D2\u4EF6",
-    field_enabled_hint: "\u5173\u6389\u7B49\u4E8E\u5B8C\u5168\u5378\u8F7D\u672C\u63D2\u4EF6\u7684\u6548\u679C\uFF1A\u4E0D\u6CE8\u518C\u63D0\u4F9B\u65B9\uFF0C\u4E0D\u542F\u52A8\u4FA7\u8F66\u3002",
-    field_autoStart: "\u968F\u5BBF\u4E3B\u542F\u52A8\u4FA7\u8F66",
+    field_enabled_hint: "\u5173\u6389\u540E\u4E0D\u76D1\u542C\u672C\u5730\u5D4C\u5165\u7AEF\u53E3\uFF0C\u4E5F\u4E0D\u542F\u52A8\u4FA7\u8F66\u3002",
+    field_port: "\u76D1\u542C\u7AEF\u53E3",
+    field_port_hint: "\u53EA\u7ED1\u5B9A 127.0.0.1\u3002\u9ED8\u8BA4 17890\uFF0C\u8303\u56F4 1\u201365535\uFF1B\u7AEF\u53E3\u88AB\u5360\u7528\u65F6\u72B6\u6001\u4F1A\u663E\u793A\u76D1\u542C\u5931\u8D25\u539F\u56E0\uFF0C\u5BBF\u4E3B\u4E0D\u4F1A\u5D29\u6E83\u3002",
+    field_autoStart: "\u968F\u5BBF\u4E3B\u9884\u70ED\u4FA7\u8F66",
+    field_autoStart_hint: "\u6253\u5F00\u65F6\u5BBF\u4E3B\u542F\u52A8\u540E\u5C31\u5728\u540E\u53F0\u52A0\u8F7D\u6A21\u578B\uFF1B\u5173\u95ED\u5219\u5EF6\u8FDF\u5230\u7B2C\u4E00\u4E2A\u5D4C\u5165\u8BF7\u6C42\u5230\u8FBE\u65F6\u518D\u62C9\u8D77\u3002",
     field_modelDir: "\u6A21\u578B\u76EE\u5F55",
-    field_modelDir_hint: "\u7559\u7A7A\u4F7F\u7528\u9ED8\u8BA4\u76EE\u5F55 C:\\Models\\bge-small-zh-v1.5\uFF08\u76EE\u5F55\u91CC\u8981\u6709 model.onnx \u4E0E tokenizer.json\uFF09\u3002",
+    field_modelDir_hint: "\u7559\u7A7A\u4F7F\u7528\u9ED8\u8BA4\u7684 bge-small-zh-v1.5 \u6A21\u578B\u76EE\u5F55\uFF1B\u76EE\u5F55\u91CC\u9700\u8981\u6709 model.onnx\u3001tokenizer.json \u4E0E manifest.json\u3002",
     field_pythonPath: "Python \u89E3\u91CA\u5668",
-    field_pythonPath_hint: "\u7559\u7A7A\u4F7F\u7528 PATH \u91CC\u7684 python\uFF1B\u9700\u8981\u5DF2\u5B89\u88C5 onnxruntime \u4E0E tokenizers\u3002",
+    field_pythonPath_hint: "\u7559\u7A7A\u4F7F\u7528 PATH \u91CC\u7684 python\uFF1B\u9700\u8981\u5DF2\u5B89\u88C5 onnxruntime\u3001numpy \u4E0E tokenizers\u3002",
+    field_sidecarScript: "\u4FA7\u8F66\u811A\u672C\u8DEF\u5F84",
+    field_sidecarScript_hint: "\u7559\u7A7A\u4F7F\u7528\u63D2\u4EF6\u5305\u5185\u7684 sidecar/server.py\uFF1B\u4E00\u822C\u4E0D\u9700\u8981\u4FEE\u6539\u3002",
     field_idleTimeoutSec: "\u7A7A\u95F2\u9000\u51FA\u79D2\u6570",
-    field_idleTimeoutSec_hint: "\u4FA7\u8F66\u95F2\u7F6E\u8FD9\u4E48\u4E45\u540E\u81EA\u5DF1\u9000\u51FA\uFF0C\u628A\u5185\u5B58\u8FD8\u56DE\u53BB\uFF1B\u4E0B\u6B21\u53EC\u56DE\u6309\u9700\u62C9\u8D77\u3002",
+    field_idleTimeoutSec_hint: "\u4FA7\u8F66\u95F2\u7F6E\u8FD9\u4E48\u4E45\u540E\u81EA\u5DF1\u9000\u51FA\uFF0C\u628A\u5185\u5B58\u8FD8\u56DE\u53BB\uFF1B\u4E0B\u4E00\u4E2A\u5D4C\u5165\u8BF7\u6C42\u5230\u8FBE\u65F6\u6309\u9700\u62C9\u8D77\u3002\u8303\u56F4 30\u201386400\uFF0C\u9ED8\u8BA4 600\u3002",
     field_threads: "ONNX \u7EBF\u7A0B\u6570",
-    field_threads_hint: "\u8D8A\u5C0F\u8D8A\u7701 CPU\uFF0C\u8D8A\u5927\u5355\u6761\u8D8A\u5FEB\u3002\u9ED8\u8BA4 2\u3002",
-    field_topK: "\u5411\u91CF\u5019\u9009\u6761\u6570",
-    field_topK_hint: "\u5411\u91CF\u901A\u9053\u5148\u53D6\u8FD9\u4E48\u591A\u6761\u518D\u53C2\u4E0E\u878D\u5408\uFF1B\u592A\u5927\u53EA\u4F1A\u5F15\u5165\u566A\u58F0\u3002",
-    field_minScore: "\u5411\u91CF\u6700\u4F4E\u4F59\u5F26",
-    field_minScore_hint: "\u4F4E\u4E8E\u8FD9\u4E2A\u76F8\u4F3C\u5EA6\u7684\u5019\u9009\u76F4\u63A5\u4E22\u5F03\uFF08-1 \u8868\u793A\u4E0D\u8FC7\u6EE4\uFF09\u3002",
+    field_threads_hint: "\u8D8A\u5C0F\u8D8A\u7701 CPU\uFF0C\u8D8A\u5927\u5355\u6761\u8D8A\u5FEB\u3002\u8303\u56F4 1\u20138\uFF0C\u9ED8\u8BA4 2\u3002",
     field_maxRestarts: "\u5D29\u6E83\u91CD\u542F\u4E0A\u9650",
-    field_maxRestarts_hint: "\u8FDE\u7EED\u5D29\u6E83\u8D85\u8FC7\u8FD9\u4E2A\u6B21\u6570\u540E\u505C\u5728\u964D\u7EA7\u72B6\u6001\uFF0C\u4E0D\u518D\u81EA\u52A8\u91CD\u8BD5\uFF08\u5FC5\u987B\u663E\u5F0F\u91CD\u542F\uFF09\u3002",
+    field_maxRestarts_hint: "\u8FDE\u7EED\u5D29\u6E83\u8D85\u8FC7\u8FD9\u4E2A\u6B21\u6570\u540E\u505C\u5728\u5931\u8D25\u72B6\u6001\uFF0C\u4E0D\u518D\u81EA\u52A8\u91CD\u8BD5\uFF08\u53EF\u7528 tlembed_status restart=true \u663E\u5F0F\u91CD\u542F\uFF09\u3002\u8303\u56F4 0\u201310\uFF0C\u9ED8\u8BA4 2\u3002",
     default_prefix: "\u9ED8\u8BA4"
   };
   var en = {
-    nav: "Vector recall",
-    title: "Vector recall (tlembed)",
-    subtitle: "Adds a semantic channel to tlmemory recall. FTS stays canonical; vectors only recover memories that survive paraphrasing. If the sidecar is unavailable, recall degrades to plain FTS without erroring.",
-    mode: "Channel mode",
-    mode_hybrid: "Hybrid (FTS + vector)",
-    mode_vec: "Vector only",
-    mode_fts: "FTS only",
-    mode_off: "Off",
-    mode_note_hybrid: "Recommended: both channels feed an RRF merge, then the existing reinforce/pinned/project weights decide order.",
-    mode_note_vec: "Picks from vector hits only; short queries work, but exact-literal strength is lost.",
-    mode_note_fts: "Exactly the pre-plugin behaviour (the sidecar is still spawned).",
-    mode_note_off: "No sidecar, no provider: tlmemory behaves exactly as before.",
+    nav: "Local embedding backend",
+    title: "Local embedding backend (tlembed)",
+    subtitle: "Serves a Chinese bge embedding model over an OpenAI-compatible endpoint on the loopback interface: POST /v1/embeddings. dsh-prime-memory calls it to embed memories and owns its own index and re-embedding.",
     loading: "Loading settings\u2026",
     load_failed: "Failed to load settings: {reason}",
     namespace_missing: "Settings namespace {ns} not found; the host may not have loaded tlembed.",
@@ -258,32 +240,31 @@ var __tlembed_client_exports = (() => {
     save: "Save",
     saving: "Saving\u2026",
     reset: "Restore defaults",
-    reindex: "Rebuild vector index",
-    reindexing: "Rebuild requested\u2026",
-    reindex_sent: "Request recorded; the host reloads the plugin and runs it once (see logs or tlembed_status).",
-    saved: "Saved. Mode and path changes reload this plugin.",
+    saved: "Saved. Port, model or path changes take effect when the host reloads this plugin.",
     conflict: "Settings changed elsewhere; reloaded, please save again.",
-    invalid: '"{field}" is not a valid number; nothing was saved.',
+    invalid: '"{field}" is not a valid number or is out of range; nothing was saved.',
     unchanged: "Nothing changed.",
     status_title: "Runtime",
-    status_hint: "This page edits config. For whether the sidecar is actually running, use the tlembed_status tool (restart=true to restart).",
+    status_hint: "This page only edits config. Whether the port is actually listening, whether the sidecar is ready and which model and dimensions are served are reported by the tlembed_status tool (restart=true restarts the sidecar and retries the listener; probe=true runs one real HTTP embedding self-check).",
+    status_prime_hint: "dsh-prime-memory embedding config: baseUrl=http://127.0.0.1:<port>/v1 (default port 17890), model uses the bge model identity (default bge-small-zh-v1.5), dimensions matches the model output size (default 512), no apiKey needed. Those keys belong to the caller and are not edited here.",
     field_enabled: "Enable plugin",
-    field_enabled_hint: "Off means no provider and no sidecar.",
-    field_autoStart: "Start sidecar with the host",
+    field_enabled_hint: "Off means no local embedding port is opened and no sidecar is started.",
+    field_port: "Listen port",
+    field_port_hint: "Binds 127.0.0.1 only. Default 17890, range 1\u201365535. A busy port is reported in status as a listen failure; the host keeps running.",
+    field_autoStart: "Warm up sidecar with the host",
+    field_autoStart_hint: "On loads the model in the background after startup; off defers loading until the first embedding request.",
     field_modelDir: "Model directory",
-    field_modelDir_hint: "Empty uses C:\\Models\\bge-small-zh-v1.5 (needs model.onnx and tokenizer.json).",
+    field_modelDir_hint: "Empty uses the default bge-small-zh-v1.5 model directory; it needs model.onnx, tokenizer.json and manifest.json.",
     field_pythonPath: "Python interpreter",
-    field_pythonPath_hint: "Empty uses python from PATH; onnxruntime and tokenizers must be installed.",
+    field_pythonPath_hint: "Empty uses python from PATH; onnxruntime, numpy and tokenizers must be installed.",
+    field_sidecarScript: "Sidecar script path",
+    field_sidecarScript_hint: "Empty uses sidecar/server.py inside this package; normally no change is needed.",
     field_idleTimeoutSec: "Idle exit seconds",
-    field_idleTimeoutSec_hint: "The sidecar exits after this much idle time and is respawned on demand.",
+    field_idleTimeoutSec_hint: "The sidecar exits after this much idle time to release memory and is respawned by the next embedding request. Range 30\u201386400, default 600.",
     field_threads: "ONNX threads",
-    field_threads_hint: "Lower saves CPU, higher is faster per call. Default 2.",
-    field_topK: "Vector candidates",
-    field_topK_hint: "How many vector hits join the merge; bigger only adds noise.",
-    field_minScore: "Min cosine",
-    field_minScore_hint: "Candidates below this similarity are dropped (-1 disables the filter).",
+    field_threads_hint: "Lower saves CPU, higher is faster per call. Range 1\u20138, default 2.",
     field_maxRestarts: "Crash restart limit",
-    field_maxRestarts_hint: "After this many consecutive crashes the sidecar stays degraded until restarted explicitly.",
+    field_maxRestarts_hint: "After this many consecutive crashes the sidecar stays failed and stops retrying (use tlembed_status restart=true to restart explicitly). Range 0\u201310, default 2.",
     default_prefix: "default"
   };
   var DICTIONARIES = { zh, en };
@@ -349,7 +330,7 @@ var __tlembed_client_exports = (() => {
     border: "1px solid rgba(128,128,128,0.32)",
     borderRadius: 6
   };
-  function buttonStyle(active, disabled) {
+  function buttonStyle(disabled) {
     return {
       padding: "5px 10px",
       font: "inherit",
@@ -357,8 +338,8 @@ var __tlembed_client_exports = (() => {
       color: "inherit",
       cursor: disabled ? "not-allowed" : "pointer",
       opacity: disabled ? 0.5 : 1,
-      background: active ? "rgba(80,150,255,0.18)" : "rgba(128,128,128,0.12)",
-      border: `1px solid ${active ? "rgba(80,150,255,0.65)" : "rgba(128,128,128,0.32)"}`,
+      background: "rgba(128,128,128,0.12)",
+      border: "1px solid rgba(128,128,128,0.32)",
       borderRadius: 6
     };
   }
@@ -418,7 +399,6 @@ var __tlembed_client_exports = (() => {
       return namespace !== void 0;
     }, [describeView, namespace]);
     const dirty = isDirty(fields, draft);
-    const mode = String(draft["mode"] ?? "hybrid");
     const setValue = (0, import_react.useCallback)((key, value) => {
       setDraft((previous) => ({ ...previous, [key]: value }));
     }, []);
@@ -453,25 +433,6 @@ var __tlembed_client_exports = (() => {
         setBusy(false);
       }
     }, [applyDescribe, draft, fields, load, namespace, revision, settings, t]);
-    const reindex = (0, import_react.useCallback)(async () => {
-      if (settings === void 0 || namespace === void 0) return;
-      setBusy(true);
-      try {
-        const result = unwrap(await settings.mutate(namespace, [reindexOp()], revision));
-        if (!result.ok) {
-          setNotice({ kind: "error", text: isConflict(result.message) ? t("conflict") : result.message });
-          await load();
-          return;
-        }
-        if (result.value !== void 0) applyDescribe(result.value);
-        else await load();
-        setNotice({ kind: "info", text: t("reindex_sent") });
-      } catch (error) {
-        setNotice({ kind: "error", text: error instanceof Error ? error.message : String(error) });
-      } finally {
-        setBusy(false);
-      }
-    }, [applyDescribe, load, namespace, revision, settings, t]);
     const restoreDefaults = (0, import_react.useCallback)(() => {
       let next = { ...draft };
       for (const field of fields) next = resetField(field, next);
@@ -484,18 +445,7 @@ var __tlembed_client_exports = (() => {
     if (fields.length === 0) {
       return /* @__PURE__ */ import_react.default.createElement("div", { style: box }, /* @__PURE__ */ import_react.default.createElement("h3", { style: { margin: 0, fontSize: 15 } }, t("title")), /* @__PURE__ */ import_react.default.createElement("p", { style: { ...hintStyle, margin: 0 } }, settings === void 0 ? t("namespace_missing").replace("{ns}", SETTINGS_NS) : t("loading")));
     }
-    const modeNoteKey = `mode_note_${CHANNEL_MODES.includes(mode) ? mode : "hybrid"}`;
-    return /* @__PURE__ */ import_react.default.createElement("div", { style: box }, /* @__PURE__ */ import_react.default.createElement("div", null, /* @__PURE__ */ import_react.default.createElement("h3", { style: { margin: 0, fontSize: 15 } }, t("title")), /* @__PURE__ */ import_react.default.createElement("p", { style: { ...hintStyle, marginTop: 6 } }, t("subtitle"))), notice !== void 0 ? /* @__PURE__ */ import_react.default.createElement("p", { style: { ...hintStyle, margin: 0, color: COLORS[notice.kind] } }, notice.text) : null, describeView?.writable === false ? /* @__PURE__ */ import_react.default.createElement("p", { style: { ...hintStyle, margin: 0, color: COLORS.error } }, t("readonly")) : null, /* @__PURE__ */ import_react.default.createElement("div", { style: group }, /* @__PURE__ */ import_react.default.createElement("div", { style: labelStyle }, t("mode")), /* @__PURE__ */ import_react.default.createElement("div", { style: { display: "flex", flexWrap: "wrap", gap: 8 } }, CHANNEL_MODES.map((value) => /* @__PURE__ */ import_react.default.createElement(
-      "button",
-      {
-        key: value,
-        type: "button",
-        style: buttonStyle(mode === value, !mutable || busy),
-        disabled: !mutable || busy,
-        onClick: () => setValue("mode", value)
-      },
-      t(`mode_${value}`)
-    ))), /* @__PURE__ */ import_react.default.createElement("div", { style: hintStyle }, t(modeNoteKey))), /* @__PURE__ */ import_react.default.createElement("div", { style: group }, fields.filter((field) => field.key !== "mode").map((field) => /* @__PURE__ */ import_react.default.createElement("div", { key: field.key, style: row }, /* @__PURE__ */ import_react.default.createElement("label", { style: labelStyle, htmlFor: `tlembed-${field.key}` }, t(`field_${field.key}`)), /* @__PURE__ */ import_react.default.createElement("div", null, field.type === "boolean" ? /* @__PURE__ */ import_react.default.createElement(
+    return /* @__PURE__ */ import_react.default.createElement("div", { style: box }, /* @__PURE__ */ import_react.default.createElement("div", null, /* @__PURE__ */ import_react.default.createElement("h3", { style: { margin: 0, fontSize: 15 } }, t("title")), /* @__PURE__ */ import_react.default.createElement("p", { style: { ...hintStyle, marginTop: 6 } }, t("subtitle"))), notice !== void 0 ? /* @__PURE__ */ import_react.default.createElement("p", { style: { ...hintStyle, margin: 0, color: COLORS[notice.kind] } }, notice.text) : null, describeView?.writable === false ? /* @__PURE__ */ import_react.default.createElement("p", { style: { ...hintStyle, margin: 0, color: COLORS.error } }, t("readonly")) : null, /* @__PURE__ */ import_react.default.createElement("div", { style: group }, fields.map((field) => /* @__PURE__ */ import_react.default.createElement("div", { key: field.key, style: row }, /* @__PURE__ */ import_react.default.createElement("label", { style: labelStyle, htmlFor: `tlembed-${field.key}` }, t(`field_${field.key}`)), /* @__PURE__ */ import_react.default.createElement("div", null, field.type === "boolean" ? /* @__PURE__ */ import_react.default.createElement(
       "input",
       {
         id: `tlembed-${field.key}`,
@@ -509,14 +459,14 @@ var __tlembed_client_exports = (() => {
       {
         id: `tlembed-${field.key}`,
         style: inputStyle,
-        type: field.type === "number" ? "text" : "text",
+        type: "text",
         inputMode: field.type === "number" ? "decimal" : void 0,
         value: String(draft[field.key] ?? ""),
         placeholder: field.defaultText ?? "",
         disabled: !mutable || busy,
         onChange: (event) => setValue(field.key, event.target.value)
       }
-    ), t(`field_${field.key}_hint`) !== `field_${field.key}_hint` ? /* @__PURE__ */ import_react.default.createElement("div", { style: hintStyle }, t(`field_${field.key}_hint`)) : null)))), /* @__PURE__ */ import_react.default.createElement("div", { style: { display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" } }, /* @__PURE__ */ import_react.default.createElement("button", { type: "button", style: buttonStyle(false, !mutable || busy || !dirty), disabled: !mutable || busy || !dirty, onClick: () => void save() }, busy ? t("saving") : t("save")), /* @__PURE__ */ import_react.default.createElement("button", { type: "button", style: buttonStyle(false, !mutable || busy), disabled: !mutable || busy, onClick: restoreDefaults }, t("reset")), /* @__PURE__ */ import_react.default.createElement("button", { type: "button", style: buttonStyle(false, !mutable || busy), disabled: !mutable || busy, onClick: () => void reindex() }, busy ? t("reindexing") : t("reindex"))), /* @__PURE__ */ import_react.default.createElement("div", { style: group }, /* @__PURE__ */ import_react.default.createElement("div", { style: labelStyle }, t("status_title")), /* @__PURE__ */ import_react.default.createElement("div", { style: hintStyle }, t("status_hint"))));
+    ), t(`field_${field.key}_hint`) !== `field_${field.key}_hint` ? /* @__PURE__ */ import_react.default.createElement("div", { style: hintStyle }, t(`field_${field.key}_hint`)) : null)))), /* @__PURE__ */ import_react.default.createElement("div", { style: { display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" } }, /* @__PURE__ */ import_react.default.createElement("button", { type: "button", style: buttonStyle(!mutable || busy || !dirty), disabled: !mutable || busy || !dirty, onClick: () => void save() }, busy ? t("saving") : t("save")), /* @__PURE__ */ import_react.default.createElement("button", { type: "button", style: buttonStyle(!mutable || busy), disabled: !mutable || busy, onClick: restoreDefaults }, t("reset"))), /* @__PURE__ */ import_react.default.createElement("div", { style: group }, /* @__PURE__ */ import_react.default.createElement("div", { style: labelStyle }, t("status_title")), /* @__PURE__ */ import_react.default.createElement("div", { style: hintStyle }, t("status_prime_hint")), /* @__PURE__ */ import_react.default.createElement("div", { style: hintStyle }, t("status_hint"))));
   }
 
   // src/client/settings-tab.ts

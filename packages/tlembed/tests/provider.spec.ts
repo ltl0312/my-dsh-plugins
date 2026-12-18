@@ -1,7 +1,7 @@
 // packages/tlembed/tests/provider.spec.ts
 //
 // 模型身份解析 + 状态词汇映射。
-// 身份必须在 spawn 之前定下来（manifest 优先），否则 tlmemory 的 content_hash 会错位。
+// 身份必须在 spawn 之前定下来（manifest 优先），调用方据此核对索引的向量维度与模型身份。
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'

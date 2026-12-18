@@ -77,8 +77,8 @@ zlib.zstdDecompressSync(buf).toString('utf8').split('\n').length // → 1
 | `operator` | H2 标题匹配 `Operator authorization` / `操作员授权` |
 | `tlrp-state` | H2 标题匹配 `tlrp 运行时状态` / `tlrp runtime state` |
 | `skill-catalog` | 内容含 `<available_skills>`，或标题匹配 `available skills` / `技能目录` |
-| `memory-context` | 内容含 `<long_term_memory_context>`，或标题匹配 `long term memory` / `长期记忆` |
-| `memory-bridge` | 标题匹配 `tlmemory 记忆桥` / `tlmemory memory bridge` |
+| `memory-context` | 内容含 `<long_term_memory_context>`，或含 dsh-prime-memory 注入的 `<user-persona>` / `<scene-navigation>` / `<memory-tools-guide>` / `<relevant-memories>` / `<relevant-scenes>`，或标题匹配 `long term memory` / `长期记忆` |
+| `memory-bridge` | 历史会话兼容：标题匹配 `tlmemory 记忆桥` / `tlmemory memory bridge`（旧 tlmemory 桥已退役） |
 | `aegis` | 内容含 `<AEGIS_DSH_ROUTING_BOOTSTRAP>`，或标题匹配 `aegis` |
 | `runtime-context` | `user/message` 里 `source.kind = runtime-context` 的注入块（工作目录 / 沙箱 / 审批…） |
 | `user-turn` | 用户自己说的话 |

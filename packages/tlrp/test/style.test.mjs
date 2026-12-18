@@ -25,7 +25,6 @@ const baseConfig = (extra = {}) => ({
   timeZone: 'Asia/Shanghai',
   statusFooterLabel: '流萤状态同步',
   maxTriggerInjections: 3,
-  enableMemoryBridge: false,
   enableStatusFooter: true,
   customSceneOverride: '',
   styleLayerDefault: 'off',
@@ -242,7 +241,6 @@ test('renderTurnContext 报告风格层来源与图库数量', () => {
     reason: '测试',
     now: '2026-11-02 星期一 18:00',
     cwd: 'C:/tmp',
-    memory: { text: '' },
     style: { on: true, source: 'session', block: '', stickerCount: 3, galleryCount: 1 },
   })
   assert.match(text, /风格层：开（来源：会话 \/style 覆盖）/)
@@ -259,7 +257,6 @@ test('renderTurnContext 报告风格层来源与图库数量', () => {
     reason: '测试',
     now: '2026-11-02 星期一 18:00',
     cwd: 'C:/tmp',
-    memory: { text: '' },
     style: { on: false, source: 'global', block: '', stickerCount: 0, galleryCount: 0 },
   })
   assert.match(offText, /风格层：关（来源：全局 styleLayerDefault）/)

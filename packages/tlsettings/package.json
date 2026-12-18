@@ -2,7 +2,7 @@
   "name": "dsh-plugin-tlsettings",
   "version": "0.1.1",
   "license": "MIT",
-  "description": "One settings section for all TL plugins: a tabbed hub that claims the settings.section entries published by tlmemory / tlsearch / tlembed / tlcost / tlrp / tlnotify and shows them as tabs instead of six separate sidebar rows",
+  "description": "One settings section for all TL plugins: a tabbed hub that claims the settings.section entries published by tlsearch / tlembed / tlcost / tlrp / tlnotify and shows them as tabs instead of five separate sidebar rows",
   "type": "module",
   "packageManager": "pnpm@12.4.2",
   "devEngines": {

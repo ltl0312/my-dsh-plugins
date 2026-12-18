@@ -153,20 +153,12 @@ function buildConfig(z) {
       .union(['auto', 'off'])
       .default('auto')
       .description('是否尝试注册 {{now}} / {{cwd}}：auto 表示已被 prompt-clock 占用时自动让位，off 表示完全不注册。'),
-    enableMemoryBridge: z
-      .boolean()
-      .default(true)
-      .description('是否每轮从 tlmemory 的 SQLite 只读读取常驻羁绊（pinned）与关键词命中；驱动缺失或库不存在时自动降级为空。'),
-    memoryDbPath: z
-      .string()
-      .default('')
-      .description('tlmemory 数据库路径；留空则依次取环境变量 TLMEMORY_DB、~/.dsh/tlmemory.db。'),
     coreSectionEnabled: z.boolean().default(true).description('是否注册 {{tlrp_character}} / {{tlrp_directive}} 所在的核心 prompt section。'),
     coreSectionOrder: z.number().default(10150).description('核心 section 的排序位置（默认在 first-party 指引之后、persona suffix 之前）。'),
     coreSectionText: z
       .string()
       .default('## tlrp 角色与形态装配\n当前时间：{{now}}\n工作目录：{{cwd}}\n\n{{tlrp_character}}\n\n{{tlrp_directive}}')
-      .description('核心 section 的模板；只允许 {{now}} / {{cwd}} / {{tlrp_character}} / {{tlrp_directive}} / {{tlrp_memory_context}} 五个占位符，其余会被中和。'),
+      .description('核心 section 的模板；只允许 {{now}} / {{cwd}} / {{tlrp_character}} / {{tlrp_directive}} 四个占位符，其余会被中和。'),
     contextOrder: z.number().default(300).description('每轮尾部实时状态块的 context 排序位置。'),
     maxTriggerInjections: z.number().default(3).description('单轮最多注入多少组触发器（上限 8）。'),
     blockedToolPatterns: z
@@ -184,7 +176,7 @@ function buildConfig(z) {
     rpAllowedTools: z
       .string()
       .default(core.DEFAULT_RP_ALLOWED_TOOLS)
-      .description('RP 态放行的工具白名单（逗号分隔的工具名或前缀，默认 tlmemory / ask_user_question / schedule）。命中即放行，优先于拦截规则。')
+      .description('RP 态放行的工具白名单（逗号分隔的工具名或前缀，默认 memory / ask_user_question / schedule）。命中即放行，优先于拦截规则。')
       .volatile(),
   })
 }

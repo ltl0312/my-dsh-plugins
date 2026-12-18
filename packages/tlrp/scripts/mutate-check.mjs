@@ -231,7 +231,7 @@ const fallbackMode = {
   autoPriority: 10,
   directivePrompt: '',
   toolPolicy: 'whitelist_only',
-  allowedTools: 'tlmemory, ask_user_question, schedule',
+  allowedTools: 'memory, ask_user_question, schedule',
   injectCharacterPersona: true,
   enableStatusFooter: true,
   statusFooterOverride: '',

@@ -1,0 +1,5 @@
+# dsh-plugin-prime-memory-workspace 的 bundle 声明：被列进 profile 的 dsh.profile.bundles 即激活。
+# 只有客户端一半（sidebar.panellist 图标 + main 页面），宿主侧 index.js 是空壳。
+- insert:
+    - id: prime-memory-workspace
+      name: dsh-plugin-prime-memory-workspace

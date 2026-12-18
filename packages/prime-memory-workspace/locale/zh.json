@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "工作区记忆 · Prime Memory Workspace",
+    "description": "dsh-prime-memory 的只读配套面板：按工作区隔离查看记忆记录，公共记录单独成桶，支持关键词/类型/退场筛选，并按工作区导出 CSV。"
+  }
+}

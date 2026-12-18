@@ -162,13 +162,18 @@ describe('报告', () => {
       { name: 'mcp__rea__compare_web_captures', tokens: 900 },
       { name: 'ops_bash', tokens: 300 },
       { name: 'tlmemory_query', tokens: 100 },
+      { name: 'memory_search', tokens: 80 },
       { name: 'something_new', tokens: 50 },
     ])
-    expect(tax.total).toBe(1350)
+    expect(tax.total).toBe(1430)
     expect(tax.rows[0].name).toBe('mcp__rea__compare_web_captures')
     expect(tax.rows[0].owner).toBe('mcp:rea')
     expect(ownerForTool('ops_bash')).toBe('harness-core')
     expect(ownerForTool('tlmemory_query')).toBe('tlmemory')
+    expect(ownerForTool('memory_search')).toBe('prime-memory')
+    expect(ownerForTool('memory_read_scene')).toBe('prime-memory')
+    expect(ownerForTool('memory:add')).toBe('prime-memory')
+    expect(ownerForTool('conversation_search')).toBe('prime-memory')
     expect(ownerForTool('something_new')).toBe('unknown')
   })
 

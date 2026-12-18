@@ -41,8 +41,8 @@ const TEMPLATES: Template[] = [
   },
   {
     match: (label) => label === 'memory-context',
-    action: (row) => `把长期记忆摘要改成按需检索可省 ${row.shareText}/轮${bracket(row)}`,
-    cost: '跨会话的工程约定不再自动出现',
+    action: (row) => `把长期记忆注入改成按需检索可省 ${row.shareText}/轮${bracket(row)}`,
+    cost: '跨会话的画像、工程约定与场景导航不再自动出现，需要手动 memory_search',
   },
   {
     match: (label) => label === 'operator',

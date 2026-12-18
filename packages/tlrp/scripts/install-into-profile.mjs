@@ -40,7 +40,6 @@ const FILES = ['package.json', ...(manifest.files ?? [
   'lib/core.cjs',
   'lib/schema.cjs',
   'lib/resolve.cjs',
-  'lib/memory-bridge.cjs',
   'cordis.patch.yml',
   'locale/*.json',
   'icon.svg',

@@ -3,7 +3,6 @@
 // TL 设置页合流协议 —— canonical 源（唯一权威副本）。
 //
 // 本文件由 `tools/sync-settings-tab.mjs` 分发到各消费插件：
-//   packages/tlmemory/src/client/settings-tab.ts   （原样复制）
 //   packages/tlsearch/src/client/settings-tab.ts   （原样复制）
 //   packages/tlembed/src/client/settings-tab.ts    （原样复制）
 //   packages/tlnotify/src/client/settings-tab.ts   （原样复制）
@@ -29,7 +28,7 @@
 //   2. **顺序无关**：hub 先挂载 → 后到的 publish 不再自挂；插件先 publish → hub
 //      挂载时把它摘掉。两种时序都收敛到「只剩一个栏目」。
 //   3. **跨 bundle 单例**：每个插件的客户端 bundle 是独立的 IIFE，模块作用域不
-//      共享，所以注册表挂 globalThis。六份副本必须共用同一个全局键。
+//      共享，所以注册表挂 globalThis。各份副本必须共用同一个全局键。
 //   4. **不吞异常**：mountOwnSection 的失败被隔离（一个插件挂栏目失败不能拖垮
 //      hub 的其它页签），但会计数，便于排查。
 

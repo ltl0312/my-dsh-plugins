@@ -14,7 +14,7 @@
 | 编辑模式 | 面板顶部「编辑」按钮；开启后每行出现拖拽手柄 + 「常驻/收纳」开关，**列出全部条目**（否则已常驻的条目没法再收进来）；退出编辑自动落盘 |
 | 拖拽 | Pointer Events，`pointerdown` 落在手柄上后在 **window** 注册 `pointermove/pointerup/pointercancel/blur`（不用元素级 `setPointerCapture`——行在拖拽中被就地换位，浏览器会隐式释放捕获，拖一步就断）；行高固定 36px，位移换算成行数后实时换位；被拖行只留残余 `transform`，其余行瞬间归位，无抖动、无布局塌陷 |
 | 关闭 | 点击面板外（`pointerdown` 捕获）关闭；面板内 `Escape` 关闭并阻止冒泡；不注册任何全局快捷键 |
-| 刷新 | 界面**右上角**会话头部工具区的一枚图标按钮（`[data-tlbd-refresh]`，28×28、内联 SVG 圆弧箭头，`currentColor`）：注册进宿主 `conversation.session.header.utilities` 插槽，和那一排既有图标并排。点一次等价于 `location.reload()`，用来替代桌面端被拦掉的 F5 / Ctrl+R。它不在侧栏里，不参与排序、不进配置（`tlbd:refresh` 是保留 id）。宿主没渲染会话头部（例如在欢迎页、还没开会话）时，同一位置会由插件在 `shell.overlay` 里补一枚兜底图标（`[data-tlbd-refresh-float]`），头部一出现兜底立刻撤掉 |
+
 
 ## 数据结构
 
@@ -93,7 +93,7 @@ node test/harness/serve.mjs 58777     # 起静态服务，页面 http://127.0.0.
 3. 编辑 → 关掉某项开关 → 该行从侧栏消失并出现在面板列表；`localStorage['tl_better_dsh_nav_config']` 同步更新。
 4. 拖动 ≡ 手柄上下移动 → 松手后顺序保持；刷新页面仍保持（同顺序、同归属）。
 5. 边栏收起成窄轨时只留图标（`.tlbd-rail`）；Windows 标题栏下宿主整块隐藏导航（侧栏根带 `collapsed` 类 + 文档里有 `[data-windows-titlebar]`）时，dock 同步隐藏（`[data-tlbd-host-hidden]`）。注意这里**不能**用 nav 的 rect 判断——nav 已被本插件 `display:none`，量出来恒为 0，会把自己一起藏掉。
-6. 界面右上角有一枚刷新图标：有会话时它是头部工具区里的 `[data-tlbd-refresh]`；没有会话（欢迎页）时是兜底浮层里的 `[data-tlbd-refresh-float]`（`aria-label` 都含「刷新」，侧栏 `dockRows` 里**没有**「刷新」，两者不会同时出现）：点一下整页重新载入（等同宿主设置里「重新载入界面」的 `location.reload()`）；`localStorage['tl_better_dsh_nav_config']` 里**不出现** `tlbd:refresh`。
+6. 界面右上角不应再出现本插件添加的刷新图标：`document.querySelector('[data-tlbd-refresh], [data-tlbd-refresh-float]') === null`，侧栏 `dockRows` 里也**没有**「刷新」；`localStorage['tl_better_dsh_nav_config']` 里不出现 `tlbd:refresh`。
 7. 工作区列表末尾有折叠栏 `[data-tlbd-ws]`，紧跟宿主 `role="tree"`；标题是「已折叠 N 个工作区」（N=0 时是「工作区折叠」）。5 天没动过的工作区及其会话行已从列表消失，且它的子工作区一并消失；展开折叠栏能看到被收走的名单与「取回」按钮。
 8. 折叠栏 →「管理」：每行右侧开关能立刻把该工作区在「常驻/折叠」之间切换，行上标签显示「手动折叠 / 手动常驻 / 自动折叠 / 自动常驻」；改完刷新页面仍然保持（`localStorage['tl_better_dsh_ws_config']`）；「清除手动」后回到纯 5 天自动判定；「天未改动」输入框可改阈值（1–365）。
 
@@ -109,15 +109,14 @@ node test/harness/serve.mjs 58777     # 起静态服务，页面 http://127.0.0.
 - **实现方式**：不搬宿主 DOM、不改宿主状态，只生成 CSS —— 对被折叠的工作区注入
   `[data-row-key="workspace:<id>"]`、`[data-row-key="overflow:<id>"]`（宿主的「更多会话」行）和它的每条 `[data-row-key="session:<sid>"]` 一起 `display:none !important`，写进 `<style id="tlbetterdsh-ws-style">`。
 - **存储**：`localStorage['tl_better_dsh_ws_config']` = `{version:1, at, auto:true, days:5, folds:{"<workspaceId>": "fold" | "keep"}}`，与导航配置 `tl_better_dsh_nav_config` 是两个独立键。
-- **崩溃隔离**：折叠条整体包在 `FoldBoundary` 里，读快照/渲染出任何错都只让折叠条消失（控制台打 `[tlbetterdsh] workspace fold failed`），不会连累侧栏导航与刷新按钮。
+- **崩溃隔离**：折叠条整体包在 `FoldBoundary` 里，读快照/渲染出任何错都只让折叠条消失（控制台打 `[tlbetterdsh] workspace fold failed`），不会连累侧栏导航。
 
 ## 边界
 
 - 宿主改版把 `nav[class*="panelList"]` 结构换掉时：`findSourceNav()` 找不到 → 什么都不做，宿主导航原样可见（不会出现双份或空白）。
 - 宿主「更多」菜单（渲染在同一个 `<nav>` 内）：只隐藏 `nav > button`，`更多` 的锚点是在 `span` 里的按钮，所以保留可用；它挂在行区下方紧跟着「收纳」。
 - 外部行认领只认侧栏根直属的 `button`（排除 `newSession`、本插件节点）：嵌在别的容器里的自绘行无法认领；原节点被插件整体重渲染替换时，`rootObserver` 的 `childList` 会重新认领，id 不变、排布不丢。
-- 刷新只能走 `location.reload()`：桌面端把 F5 / Ctrl+R 拦掉了，宿主自己的「重新载入界面」也是这么做的（`dsh-client-ui-settings-general/lib/client.js` 里的 `reloadPage`）。它等于整页重载，会丢掉还没发出去的输入和页面内的临时状态——这是刷新本身的行为，不是插件的额外动作。
-- 刷新按钮的位置：宿主没有任何标题栏插槽（`[data-windows-titlebar]` 只是纯 CSS 拖拽区，`dsh-client-ui-layout` 里只有 `padding-top` 与 `-webkit-app-region:drag` 两处引用），窗口最小化/最大化/关闭也是桌面端原生 chrome、不在页面 DOM 里。所以按钮注册进最靠右的官方插槽 `conversation.session.header.utilities`——就是主栏头部右侧那一排图标所在的工具区，视觉上紧邻窗口右上角。该插槽是会话作用域：没有打开会话时不会出现这枚按钮，所以插件在旁边补了一枚同位置附近的兜底按钮（`[data-tlbd-refresh-float]`，`position:fixed; top:44px; right:18px`，毛玻璃底）：`top:44px` 是为了落在桌面端原生窗口按钮带（最小化/最大化/关闭，约占顶部 32–40px、横向一百多像素）**下方**，不跟它重叠；头部一挂上，兜底立刻卸载，任何时候只会看到一枚刷新图标。
+- 本插件不提供刷新按钮（界面右上角的图标与兜底浮层已移除，不再注册 `conversation.session.header.utilities`）。需要重载界面时用宿主自己的入口。
 - 工作区折叠依赖宿主的两件事：`[role="tree"]` 这个容器、以及行的 `data-row-key="workspace:<workspaceId>"` / `session:<id>` / `overflow:<key>` 命名。宿主改结构时 `findWorkspaceTree()` 找不到树 → 不注入任何隐藏规则，列表原样显示（不会把工作区藏没了）。
 - 折叠只是隐藏行，不改变任何会话状态：直接开会话/搜索仍然能进，恢复时按宿主原有顺序显示。
 - 宿主 `sidebar.panellist.actions` 里其它插件注册的行仍在，但随 nav 一起隐藏；本插件自己提供等价的 pin/排序入口。

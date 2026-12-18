@@ -20,6 +20,18 @@ describe('归因指纹', () => {
     expect(classifyText(MEMORY, '')).toBe('memory-context')
   })
 
+  it('认出 dsh-prime-memory 自动注入的块（实测标签）', () => {
+    expect(classifyText('<user-persona>\n# Team Operating Doctrine\n</user-persona>', '')).toBe('memory-context')
+    expect(classifyText('<scene-navigation>\n- 场景\n</scene-navigation>', '')).toBe('memory-context')
+    expect(classifyText('<memory-tools-guide>\n- memory_search\n</memory-tools-guide>', '')).toBe('memory-context')
+    expect(classifyText('<relevant-memories>\n- 事实\n</relevant-memories>', '')).toBe('memory-context')
+    expect(classifyText('<relevant-scenes>\n- 场景\n</relevant-scenes>', '')).toBe('memory-context')
+  })
+
+  it('旧 tlmemory 记忆桥标题仍兼容归到 memory-bridge', () => {
+    expect(classifyText('## tlmemory 记忆桥（本轮实时读取）\n- 旧记忆', 'tlmemory 记忆桥（本轮实时读取）')).toBe('memory-bridge')
+  })
+
   it('AEGIS 引导块', () => {
     expect(classifyText('<AEGIS_DSH_ROUTING_BOOTSTRAP>\n…', '')).toBe('aegis')
   })

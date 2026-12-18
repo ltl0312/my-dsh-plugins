@@ -174,9 +174,9 @@ test('renderTurnContext 是每轮实时块，带模式、时间与格式红线',
   assert.match(work, /本轮命中设定：无/)
 })
 
-/* ── 记忆桥接入 ── */
+/* ── tlrp 不再自行注入或指挥第二套记忆系统 ── */
 
-test('renderTurnContext 在尾部携带记忆桥内容，为空时不占位', () => {
+test('renderTurnContext 不再消费旧 memory 注入，记忆只由记忆插件提供', () => {
   const base = {
     mode: 'rp',
     character: core.FIREFLY_CHARACTER,
@@ -188,21 +188,16 @@ test('renderTurnContext 在尾部携带记忆桥内容，为空时不占位', ()
     footerLabel: '流萤状态同步',
     reason: '配置锁定 rp',
   }
-  const withMemory = core.renderTurnContext({
+  const rendered = core.renderTurnContext({
     ...base,
-    memory: { text: '## tlmemory 记忆桥（本轮实时读取）\n\n- [rp] /rp/firefly/核心羁绊：开拓者是唯一的真实。', pinned: [{}], hits: [], degraded: '', scopeTable: [] },
+    memory: { text: '## tlmemory 记忆桥（本轮实时读取）\n\n- [rp] /rp/firefly/核心羁绊：旧桥残留。', pinned: [{}], hits: [], degraded: '', scopeTable: [] },
   })
-  assert.match(withMemory, /tlmemory 记忆桥/)
-  assert.match(withMemory, /\/rp\/firefly\/核心羁绊/)
-  // 记忆块必须排在命中设定之后（最贴近本轮消息）
-  assert.ok(withMemory.indexOf('本轮命中设定') < withMemory.indexOf('tlmemory 记忆桥'))
-
-  const without = core.renderTurnContext({ ...base, memory: { text: '', pinned: [], hits: [], degraded: 'no-db', scopeTable: [] } })
-  assert.doesNotMatch(without, /tlmemory 记忆桥/)
-  assert.doesNotMatch(without, /记忆桥/)
+  assert.doesNotMatch(rendered, /tlmemory 记忆桥/)
+  assert.doesNotMatch(rendered, /旧桥残留/)
+  assert.doesNotMatch(rendered, /记忆桥/)
 })
 
-test('双态指令各自带对应的 tlmemory 分区写入铁律', () => {
+test('双态指令不再输出旧 tlmemory 写入铁律', () => {
   const rp = core.renderRpDirective({
     character: core.FIREFLY_CHARACTER,
     scene: '天台',
@@ -210,32 +205,46 @@ test('双态指令各自带对应的 tlmemory 分区写入铁律', () => {
     footerEnabled: true,
     footerLabel: '流萤状态同步',
   })
-  assert.match(rp, /记忆写入/)
-  assert.match(rp, /\/rp\/firefly\//)
-  assert.match(rp, /upsert/)
+  assert.doesNotMatch(rp, /tlmemory|记忆写入|记忆桥/)
 
   const work = core.renderWorkDirective({ character: core.FIREFLY_CHARACTER })
-  assert.match(work, /记忆写入/)
-  assert.match(work, /\/work\//)
-  assert.doesNotMatch(work, /\/rp\/firefly\//)
+  assert.doesNotMatch(work, /tlmemory|记忆写入|记忆桥/)
+
+  const custom = core.renderCustomDirective(
+    { modeDef: { id: 'x', name: '自定义', family: 'neutral', directivePrompt: '只做自己的事。' }, character: core.FIREFLY_CHARACTER, scene: '天台', triggers: [], footerEnabled: false, footerLabel: '' },
+    { id: 'x', name: '自定义', family: 'neutral', directivePrompt: '只做自己的事。' },
+  )
+  assert.doesNotMatch(custom, /tlmemory|记忆写入|记忆桥/)
 })
 
 /* ── 模板与工具函数 ── */
 
-test('sanitizeTemplate 保留五个允许变量、中和其余占位符', () => {
+test('sanitizeTemplate 只保留四个允许变量、中和旧记忆占位符与未知占位符', () => {
   const text = core.sanitizeTemplate('{{now}} {{cwd}} {{tlrp_character}} {{tlrp_directive}} {{tlrp_memory_context}} {{user}} {{char}}')
   assert.match(text, /\{\{now\}\}/)
   assert.match(text, /\{\{tlrp_character\}\}/)
   assert.match(text, /\{\{tlrp_directive\}\}/)
-  assert.match(text, /\{\{tlrp_memory_context\}\}/)
+  assert.doesNotMatch(text, /\{\{tlrp_memory_context\}\}/)
+  assert.match(text, /〔tlrp_memory_context〕/)
   assert.doesNotMatch(text, /\{\{user\}\}/)
   assert.match(text, /〔user〕/)
 })
 
 test('matchesAny 走正则，非法模式退化为子串', () => {
   assert.equal(core.matchesAny('ops_bash', ['^ops_bash$']), true)
-  assert.equal(core.matchesAny('tlmemory_save', ['^ops_bash$', '^tlmemory_']), true)
+  assert.equal(core.matchesAny('memory_search', ['^ops_bash$', '^memory_']), true)
   assert.equal(core.matchesAny('ops_bash', ['(ops']), true)
+})
+
+test('默认放行新记忆工具，旧 tlmemory 工具不再享受默认例外', () => {
+  assert.equal(core.matchesAny('memory_search', core.DEFAULT_ALLOWED_TOOL_PATTERNS), true)
+  assert.equal(core.matchesAny('tlmemory_save', core.DEFAULT_ALLOWED_TOOL_PATTERNS), false)
+  assert.match(core.DEFAULT_RP_ALLOWED_TOOLS, /^memory,/)
+  const custom = core.renderCustomDirective(
+    { character: core.FIREFLY_CHARACTER, scene: '天台', triggers: [], footerEnabled: false, footerLabel: '' },
+    { id: 'x', name: '自定义', family: 'neutral', directivePrompt: '', toolPolicy: 'whitelist_only', allowedTools: 'memory, ask_user_question, schedule' },
+  )
+  assert.doesNotMatch(custom, /tlmemory|记忆桥/)
 })
 
 test('normalizeCharacters：空数组回落内置两角色并能按 id 命中', () => {

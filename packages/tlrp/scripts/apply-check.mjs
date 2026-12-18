@@ -6,7 +6,7 @@
  *   2. 组装：`SystemPrompt.assemble()` + `renderPrompt()` 不抛错（unknown prompt variable = 0），
  *      渲染文本里确实有 tlrp section、角色块、模式准则、当前时间；
  *   3. 双态：auto 闲聊→RP、工程词→WORK，`{{tlrp_directive}}` 随之切换；
- *   4. 拦截：RP 态拒绝 ops_bash、放行 tlmemory_save；WORK 态不拦；关闭态不拦；
+ *   4. 拦截：RP 态拒绝 ops_bash、放行 memory_search；WORK 态不拦；关闭态不拦；
  *   5. 指令：/rp 剥离前缀并改写消息、/char 与 /scene 写入 mutate、/tlrp status 汇报；
  *   6. 触发：命中「橡木蛋糕卷」后 context 与 directive 里都出现注入设定；
  *   7. 多角色：`activeCharacterId: sam_tactical` 的独立装配渲染出萨姆人格。
@@ -217,7 +217,7 @@ check('WORK 态放行 ops_bash', h.guard('ops_bash') === undefined)
 await h.run('/rp 我们聊会儿天')
 const denial = h.guard('ops_bash')
 check('RP 态拦截 ops_bash', typeof denial === 'string' && denial.includes('不在工具白名单内'), typeof denial === 'string' ? denial.split('\n')[0] : String(denial))
-check('RP 态放行 tlmemory_save', h.guard('tlmemory_save') === undefined, '记忆类工具白名单')
+check('RP 态放行 memory_search', h.guard('memory_search') === undefined, '记忆类工具白名单')
 check('RP 态放行 ask_user_question', h.guard('ask_user_question') === undefined)
 
 /* ── 4. 指令 ── */

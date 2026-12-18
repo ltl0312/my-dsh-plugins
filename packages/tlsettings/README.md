@@ -9,8 +9,8 @@
        └──────────────────────────────────────────────┘
 ```
 
-安装前各插件各占一栏（记忆 / 联网搜索 / 向量检索 / 成本归因 / 角色扮演 / 通知，共 6 个栏目）；
-装上本包之后左栏只剩「TL 工具箱」一条，6 个面板变成它内部的页签。
+安装前各插件各占一栏（联网搜索 / 向量检索 / 成本归因 / 角色扮演 / 通知，共 5 个栏目）；
+装上本包之后左栏只剩「TL 工具箱」一条，5 个面板变成它内部的页签。
 
 ## 怎么做到的
 
@@ -47,7 +47,7 @@ pnpm sync:settings-tab     # 重新生成全部副本
 pnpm check:settings-tab    # 校验是否有漂移（CI 用，非零退出）
 ```
 
-- TS 副本：`packages/{tlmemory,tlsearch,tlembed,tlnotify,tlcost}/src/client/settings-tab.ts`
+- TS 副本：`packages/{tlsearch,tlembed,tlnotify,tlcost}/src/client/settings-tab.ts`
   （同一份正文，只多一行生成头注释）
 - 内联副本：`packages/tlrp/client.js` 里 `// >> tl-settings-tab (GENERATED)` 与
   `// << tl-settings-tab` 之间（tlrp 没有构建步骤，脚本用 esbuild `transform` 把 TS 转成 JS 后内联）
@@ -65,12 +65,12 @@ pnpm check:settings-tab    # 校验是否有漂移（CI 用，非零退出）
 pnpm --filter ./packages/tlsettings run test      # 协议单测（claim / release / 排序 / 幂等）
 pnpm --filter ./packages/tlsettings run typecheck
 pnpm --filter ./packages/tlsettings run build      # dist（宿主空壳）+ web/client.js（客户端）
-pnpm smoke:settings-hub                            # jsdom 真装 7 个 bundle，断言只剩 1 栏 / 6 页签
+pnpm smoke:settings-hub                            # jsdom 真装 6 个 bundle，断言只剩 1 栏 / 5 页签
 ```
 
-`smoke:settings-hub` 是跨包集成测试：加载 tlmemory / tlsearch / tlembed / tlcost / tlnotify /
-tlrp 六个真实客户端 bundle，再加本包，断言
-① 没有 hub 时 6 条 `settings.section`；② 有 hub 时只剩 `tlsettings` 一条、6 个 `role=tab`；
+`smoke:settings-hub` 是跨包集成测试：加载 tlsearch / tlembed / tlcost / tlnotify /
+tlrp 五个真实客户端 bundle，再加本包，断言
+① 没有 hub 时 5 条 `settings.section`；② 有 hub 时只剩 `tlsettings` 一条、5 个 `role=tab`；
 ③ hub 卸载后 6 条栏目恢复；④ 反序装载同样收敛。
 
 ## 宿主侧说明

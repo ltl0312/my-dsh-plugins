@@ -11,13 +11,13 @@ export const DICTIONARIES: Record<Lang, Record<string, string>> = {
   zh: {
     nav: 'TL 工具箱',
     empty: '还没有插件交出设置页。',
-    emptyHint: '安装 tlmemory / tlsearch / tlembed / tlcost / tlrp / tlnotify 之后，它们的设置会出现在这里。',
+    emptyHint: '安装 tlsearch / tlembed / tlcost / tlrp / tlnotify 之后，它们的设置会出现在这里。',
     tablistLabel: '插件设置分页',
   },
   en: {
     nav: 'TL Toolkit',
     empty: 'No plugin has published a settings page yet.',
-    emptyHint: 'Install tlmemory / tlsearch / tlembed / tlcost / tlrp / tlnotify and their settings show up here.',
+    emptyHint: 'Install tlsearch / tlembed / tlcost / tlrp / tlnotify and their settings show up here.',
     tablistLabel: 'Plugin settings tabs',
   },
 }

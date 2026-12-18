@@ -1,8 +1,8 @@
 // packages/tlembed/src/client/index.tsx
 //
-// 客户端入口：把「向量检索」分区挂进设置页。
+// 客户端入口：把「本地嵌入后端」分区挂进设置页。
 //
-// 宿主契约（与 packages/tlmemory/src/client/settings.tsx 同源）：
+// 宿主契约（与仓库内其它插件的设置分区同源）：
 //   - ctx.slots.inject('settings.section', cb) / ctx.slots.register(spec, Component)
 //   - ctx.locale.register(ns, { zh, en }) / ctx.locale.bind(ns)
 //   - ctx.remote.settings.describe() / mutate(ns, ops, revision)

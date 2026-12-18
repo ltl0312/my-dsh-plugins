@@ -56,13 +56,13 @@ window.__ModuleLoader__.load({
         zh: {
           nav: "TL \u5DE5\u5177\u7BB1",
           empty: "\u8FD8\u6CA1\u6709\u63D2\u4EF6\u4EA4\u51FA\u8BBE\u7F6E\u9875\u3002",
-          emptyHint: "\u5B89\u88C5 tlmemory / tlsearch / tlembed / tlcost / tlrp / tlnotify \u4E4B\u540E\uFF0C\u5B83\u4EEC\u7684\u8BBE\u7F6E\u4F1A\u51FA\u73B0\u5728\u8FD9\u91CC\u3002",
+          emptyHint: "\u5B89\u88C5 tlsearch / tlembed / tlcost / tlrp / tlnotify \u4E4B\u540E\uFF0C\u5B83\u4EEC\u7684\u8BBE\u7F6E\u4F1A\u51FA\u73B0\u5728\u8FD9\u91CC\u3002",
           tablistLabel: "\u63D2\u4EF6\u8BBE\u7F6E\u5206\u9875"
         },
         en: {
           nav: "TL Toolkit",
           empty: "No plugin has published a settings page yet.",
-          emptyHint: "Install tlmemory / tlsearch / tlembed / tlcost / tlrp / tlnotify and their settings show up here.",
+          emptyHint: "Install tlsearch / tlembed / tlcost / tlrp / tlnotify and their settings show up here.",
           tablistLabel: "Plugin settings tabs"
         }
       };

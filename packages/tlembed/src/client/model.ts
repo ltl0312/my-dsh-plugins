@@ -1,9 +1,11 @@
 // packages/tlembed/src/client/model.ts
 //
-// 设置面板的**纯逻辑**：命名空间选择、字段归一化、保存计划、重建请求。
+// 设置面板的**纯逻辑**：命名空间选择、字段归一化、保存计划。
 //
 // 这里刻意不碰 React、不碰 remote：宿主返回的形状会随版本变（老版本直接返回值、
 // 新版本套 { ok, value } 信封），把这些差异收敛在纯函数里，面板组件只负责渲染。
+// 配置只描述本地嵌入服务（监听端口、模型、侧车进程）；索引与重嵌由调用方
+// dsh-prime-memory 自己管理。
 import type { ConfigOp, RpcResponse } from './host.js'
 
 /** 本插件在宿主 profile 里的条目 id，同时也是设置命名空间。 */
@@ -13,9 +15,6 @@ export const SETTINGS_NS_HINT = 'tlembed'
 export const SETTINGS_SECTION_ID = 'tlembed'
 export const SETTINGS_SECTION_ORDER = 32
 export const SETTINGS_LOCALE_NS = 'tlembed'
-
-export const CHANNEL_MODES = ['hybrid', 'vec', 'fts', 'off'] as const
-export type ChannelModeValue = (typeof CHANNEL_MODES)[number]
 
 export interface SchemaNode {
   type?: string
@@ -37,7 +36,7 @@ export interface DescribeView {
   namespaces?: NamespaceView[]
 }
 
-export type FieldType = 'string' | 'number' | 'boolean' | 'mode'
+export type FieldType = 'string' | 'number' | 'boolean'
 
 export interface FieldSpec {
   key: string
@@ -58,17 +57,23 @@ export interface SavePlan {
 
 /** 面板上可编辑的字段顺序（不在这个列表里的 schema 字段一律不渲染）。 */
 export const FIELD_ORDER: Array<{ key: string; type: FieldType }> = [
-  { key: 'mode', type: 'mode' },
   { key: 'enabled', type: 'boolean' },
+  { key: 'port', type: 'number' },
   { key: 'modelDir', type: 'string' },
   { key: 'pythonPath', type: 'string' },
+  { key: 'sidecarScript', type: 'string' },
   { key: 'idleTimeoutSec', type: 'number' },
   { key: 'threads', type: 'number' },
-  { key: 'topK', type: 'number' },
-  { key: 'minScore', type: 'number' },
   { key: 'maxRestarts', type: 'number' },
   { key: 'autoStart', type: 'boolean' },
 ]
+
+const NUMERIC_RANGES: Record<string, { min: number; max: number; integer: boolean }> = {
+  port: { min: 1, max: 65535, integer: true },
+  idleTimeoutSec: { min: 30, max: 86_400, integer: true },
+  threads: { min: 1, max: 8, integer: true },
+  maxRestarts: { min: 0, max: 10, integer: true },
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -136,8 +141,8 @@ function normalize(type: FieldType, raw: unknown): string | boolean {
 /**
  * 把 schema + 运行时值转成表单字段。
  *
- * 只渲染 FIELD_ORDER 里列出的键，且**只渲染 schema 真的声明过的键**：`reindexRequestAt`
- * 是内部命令通道，不在白名单里，因此永远不会变成用户可手改的输入框。
+ * 只渲染 FIELD_ORDER 里列出的键，且**只渲染 schema 真的声明过的键**。
+ * 旧配置里残留的未知键（例如早期版本的召回参数）不在这里展示，保存时也不会被改写或删除。
  */
 export function fieldsFromView(view: NamespaceView | undefined): FieldSpec[] {
   const root = rootNode(view?.schema)
@@ -182,9 +187,8 @@ export function isDirty(fields: FieldSpec[], draft: FieldDraft): boolean {
 /**
  * 生成保存计划。
  *
- * - string：去空白后为空 → unset（回到 schema 默认，比如 modelDir 清空即用 C:\Models）
- * - mode：只接受四个枚举值，非法值不写
- * - number：解析失败直接返回 invalid，绝不把 NaN 写进宿主配置
+ * - string：去空白后为空 → unset（回到 schema 默认，比如 modelDir 清空即用默认模型目录）
+ * - number：非有限数或越出该字段的合法范围直接返回 invalid，绝不把 NaN / 越界值写进宿主配置
  * - boolean：直接 true/false
  */
 export function buildSavePlan(fields: FieldSpec[], draft: FieldDraft): SavePlan {
@@ -198,11 +202,6 @@ export function buildSavePlan(fields: FieldSpec[], draft: FieldDraft): SavePlan 
       continue
     }
     const text = String(next).trim()
-    if (field.type === 'mode') {
-      if (!(CHANNEL_MODES as readonly string[]).includes(text)) return { patch: {}, unset: [], invalid: field.key }
-      patch[field.key] = text
-      continue
-    }
     if (field.type === 'string') {
       if (text === '') unset.push(field.key)
       else patch[field.key] = text
@@ -210,6 +209,11 @@ export function buildSavePlan(fields: FieldSpec[], draft: FieldDraft): SavePlan 
     }
     const parsed = Number(text)
     if (text === '' || !Number.isFinite(parsed)) return { patch: {}, unset: [], invalid: field.key }
+    const range = NUMERIC_RANGES[field.key]
+    if (range !== undefined) {
+      if (range.integer && !Number.isInteger(parsed)) return { patch: {}, unset: [], invalid: field.key }
+      if (parsed < range.min || parsed > range.max) return { patch: {}, unset: [], invalid: field.key }
+    }
     patch[field.key] = parsed
   }
   return { patch, unset }
@@ -223,11 +227,6 @@ export function resetField(field: FieldSpec, draft: FieldDraft): FieldDraft {
     next[field.key] = field.type === 'boolean' ? false : ''
   }
   return next
-}
-
-/** 「重建索引」= 往命令通道写一个新时间戳。 */
-export function reindexOp(now: number = Date.now()): ConfigOp {
-  return { op: 'set', path: ['reindexRequestAt'], value: now }
 }
 
 /** 以当前时间戳生成 unset 计划里的路径操作。 */

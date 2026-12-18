@@ -129,7 +129,7 @@ Web / CLI 走 `ctx.commands.register()`（拦截层，不产生模型消息）�
 
 | id | 名称 | 工具策略 | 面板 | 触发别名 |
 | --- | --- | --- | --- | --- |
-| `rp` | 少女陪伴态（Auto 兜底） | `whitelist_only`（tlmemory） | 开 | `/rp` `【流萤】` `【陪伴】` |
+| `rp` | 少女陪伴态（Auto 兜底） | `whitelist_only`（memory） | 开 | `/rp` `【流萤】` `【陪伴】` |
 | `work` | 战术工作态 | `allow_all` | 关 | `/work` `【战术】` |
 | `sam` | 萨姆强袭态 | `allow_all` | 开（机甲 HUD 模板） | `/sam` `【萨姆】` `【机甲】` |
 | `sleep` | 医疗舱微凉态 | `whitelist_only` | 开 | `/sleep` `【医疗舱】` |
@@ -162,10 +162,10 @@ Web / CLI 走 `ctx.commands.register()`（拦截层，不产生模型消息）�
 拦截策略由**当前形态的 `toolPolicy`** 决定，`tools.guard` 在每次工具调用前求值：
 
 - `allow_all`：不拦（默认 `work` / `sam`）；
-- `whitelist_only`：只放行该形态 `allowedTools` 里列出的工具前缀，其余拦下（默认 `rp` / `sleep` 放行 `tlmemory`、`ask_user_question`、`schedule`）；
+- `whitelist_only`：只放行该形态 `allowedTools` 里列出的工具前缀，其余拦下（默认 `rp` / `sleep` 放行 `memory`、`ask_user_question`、`schedule`）；
 - `block_all`：全拦（适合纯输出形态）。
 
-`allowedToolPatterns`（默认 `^tlmemory_`、`^ask_user_question$`、`^schedule_`）作为全局放行层优先于形态策略。拒绝语里会点名形态与该形态的首个斜杠别名，让模型改用角色口吻接住，而不是无限重试。
+`allowedToolPatterns`（默认 `^memory_`、`^ask_user_question$`、`^schedule_`）作为全局放行层优先于形态策略。拒绝语里会点名形态与该形态的首个斜杠别名，让模型改用角色口吻接住，而不是无限重试。
 
 `enabled: false` 时一律不拦截。旧字段 `blockShellToolsInRp` 仍生效，但只在 `rp` 族形态且 `toolPolicy` 为 `whitelist_only` 时作为补充放行开关。
 
@@ -191,7 +191,7 @@ dsh --profile web --dump-config | grep -A 8 "id: tlrp"
 
 | 脚本 | 证明什么 |
 | --- | --- |
-| `node --test test/core.test.mjs test/memory-bridge.test.mjs test/style.test.mjs` | 47 条纯逻辑单测：指令解析、形态归一化与迁移、触发匹配、三种准则渲染、模板中和、时区格式化、多角色回落、记忆桥、风格层四档解析与归一化、贴纸库扫描、风格块渲染 |
+| `node --test test/core.test.mjs test/style.test.mjs` | 纯逻辑单测：指令解析、形态归一化与迁移、触发匹配、三种准则渲染、模板中和、时区格式化、多角色回落、记忆桥、风格层四档解析与归一化、贴纸库扫描、风格块渲染 |
 | `node scripts/apply-check.mjs` | 66 条端到端检查：用**真的** `SystemPrompt` 跑 `assemble()+renderPrompt()`，证明未知变量数为 0、核心 section/角色块/时间变量都在、auto 分流、形态准则切换、按 `toolPolicy` 拦截与放行、`/mode <id>` 与自定义别名（`/debug`、`【排障】`）切形态、**自定义第 5 个形态** 的专属准则/精简人设/`block_all` 全拦、`/char` `/scene` `/tlrp` 与 `settings.mutate` 落到 `include:tlrp`、`/style` 四档在 work 与 rp 两侧切换（`dialog` 会同时改掉陪伴族格式红线与斜体动作要求）、命中「橡木蛋糕卷」注入、`sam_tactical` 独立人格、关闭态不拦截 |
 | `node scripts/mutate-check.mjs` | 21 条设置写入检查：用**真的** `dsh-settings` 代码跑 `describe()+mutate()`，九个 volatile 字段逐个往返、`modes` 数组往返（含自定义形态）、`mode` 可锁定到任意形态 id、非 volatile 字段被拒绝、未被服务的 ns（`tlrp`）被拒绝、批量写入 |
 | `node scripts/client-check.mjs` | 62 条客户端渲染检查：切换栏按 `modes` 动态渲染、自定义形态出现在切换栏、形态 CRUD 按钮与编辑器字段齐全、五个分区可折叠（`aria-expanded`、`data-open`、`hidden` 兜底 CSS）、风格层分区与形态级档位选择 |

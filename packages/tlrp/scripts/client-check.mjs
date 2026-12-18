@@ -240,10 +240,10 @@ const readyValue = {
 		{ id: 'sam_tactical', name: '萨姆 · 战术 (SAM)', userTitle: '指挥官' }
 	],
 	modes: [
-		{ id: 'rp', name: '少女陪伴态', commandAliases: ['/rp'], autoKeywords: '想你', autoPriority: 10, toolPolicy: 'whitelist_only', allowedTools: 'tlmemory', injectCharacterPersona: true, enableStatusFooter: true, isDefaultFallback: true },
+		{ id: 'rp', name: '少女陪伴态', commandAliases: ['/rp'], autoKeywords: '想你', autoPriority: 10, toolPolicy: 'whitelist_only', allowedTools: 'memory', injectCharacterPersona: true, enableStatusFooter: true, isDefaultFallback: true },
 		{ id: 'work', name: '战术工作态', commandAliases: ['/work'], autoKeywords: '端口|报错', autoPriority: 50, toolPolicy: 'allow_all', injectCharacterPersona: false, enableStatusFooter: false },
 		{ id: 'sam', name: '萨姆强袭态', commandAliases: ['/sam', '【萨姆】'], autoKeywords: '萨姆|机甲', autoPriority: 80, toolPolicy: 'allow_all', injectCharacterPersona: true, enableStatusFooter: true },
-		{ id: 'sleep', name: '医疗舱微凉态', commandAliases: ['/sleep'], autoKeywords: '晚安', autoPriority: 60, toolPolicy: 'whitelist_only', allowedTools: 'tlmemory', injectCharacterPersona: true, enableStatusFooter: true },
+		{ id: 'sleep', name: '医疗舱微凉态', commandAliases: ['/sleep'], autoKeywords: '晚安', autoPriority: 60, toolPolicy: 'whitelist_only', allowedTools: 'memory', injectCharacterPersona: true, enableStatusFooter: true },
 		{ id: 'debug', name: '排障态', commandAliases: ['/debug', '【排障】'], autoKeywords: '堆栈|崩溃', autoPriority: 99, directivePrompt: '只输出根因。', toolPolicy: 'block_all', injectCharacterPersona: false, enableStatusFooter: false }
 	],
 	triggers: [
@@ -494,7 +494,8 @@ try {
 	legacyThrew = error;
 }
 check('没有 configForms 时 apply 仍然不抛错', legacyThrew === undefined, legacyThrew?.message);
-check('没有 configForms 时不注册卡片', legacy.record.registrations.length === 0, String(legacy.record.registrations.length));
+const legacyCards = legacy.record.registrations.filter((item) => item.definition.name === 'plugins.bundle.config' || item.definition.name === 'plugins.row.config');
+check('没有 configForms 时不注册配置卡片', legacyCards.length === 0, JSON.stringify(legacy.record.registrations.map((item) => item.definition.name)));
 
 // ── 输出 ─────────────────────────────────────────────────────────
 console.log(results.join('\n'));

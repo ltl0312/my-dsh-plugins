@@ -1,13 +1,13 @@
 // tools/settings-hub-smoke.mjs
 //
-// 跨包集成冒烟：**真的把 7 个客户端 bundle 装进一个假宿主里跑一遍**。
+// 跨包集成冒烟：**真的把 6 个客户端 bundle 装进一个假宿主里跑一遍**。
 //
 // 要证明的事（tsc 与单包 smoke 都看不出来）：
-//   ① hub（dsh-plugin-tlsettings）不在装时，6 个插件各自照旧注册 settings.section
+//   ① hub（dsh-plugin-tlsettings）不在装时，5 个插件各自照旧注册 settings.section
 //      —— 单独安装不退化；
-//   ② hub 一挂载，那 6 条栏目被逐个卸掉，左栏只剩 1 条 `tlsettings`；
-//   ③ hub 里确实是 6 个页签，顺序沿用原 order；
-//   ④ hub 卸载（卸载插件 / 热重载）后 6 条栏目自动回来。
+//   ② hub 一挂载，那 5 条栏目被逐个卸掉，左栏只剩 1 条 `tlsettings`；
+//   ③ hub 里确实是 5 个页签，顺序沿用原 order；
+//   ④ hub 卸载（卸载插件 / 热重载）后 5 条栏目自动回来。
 //
 // 用法：node tools/settings-hub-smoke.mjs
 
@@ -26,9 +26,8 @@ const React = hostRequire('react')
 const ReactDOMClient = hostRequire('react-dom/client')
 const act = typeof React.act === 'function' ? React.act : hostRequire('react-dom/test-utils').act
 
-/** 参与合流的 7 个 client bundle（6 个消费方 + 1 个 hub）。 */
+/** 参与合流的 6 个 client bundle（5 个消费方 + 1 个 hub）。 */
 const BUNDLES = [
-  { id: 'dsh-plugin-tlmemory', path: join(repoRoot, 'packages', 'tlmemory', 'web', 'client.js') },
   { id: 'dsh-plugin-tlsearch', path: join(repoRoot, 'packages', 'tlsearch', 'web', 'client.js') },
   { id: 'dsh-plugin-tlembed', path: join(repoRoot, 'packages', 'tlembed', 'web', 'client.js') },
   { id: 'dsh-plugin-tlnotify', path: join(repoRoot, 'packages', 'tlnotify', 'web', 'client.js') },
@@ -38,7 +37,7 @@ const BUNDLES = [
 ]
 
 // 顺序 = 原 order 升序；order 相同时按 id 字典序（tlcost 与 tlembed 都是 32）。
-const EXPECTED_TABS = ['tlmemory', 'tlsearch', 'tlcost', 'tlembed', 'tlrp', 'tlnotify']
+const EXPECTED_TABS = ['tlsearch', 'tlcost', 'tlembed', 'tlrp', 'tlnotify']
 
 const failures = []
 function check(name, fn) {
@@ -182,7 +181,7 @@ function applyBundle(exports, ctx) {
   return exports.apply?.(ctx)
 }
 
-// ── ① 单独安装：6 个插件各自注册自己的栏目 ───────────────────────────────────
+// ── ① 单独安装：5 个插件各自注册自己的栏目 ───────────────────────────────────
 resetRegistry()
 {
   const host = createHost()
@@ -193,7 +192,7 @@ resetRegistry()
     host.ctx.effect = host.ctx.effect
     teardowns.push(applyBundle(exports, host.ctx))
   }
-  check('无 hub 时 6 个插件各自注册 settings.section', () => {
+  check('无 hub 时 5 个插件各自注册 settings.section', () => {
     const ids = host.liveSectionIds().sort()
     assert.deepEqual(ids, [...EXPECTED_TABS].sort(), `实际：${JSON.stringify(ids)}`)
   })
@@ -201,7 +200,7 @@ resetRegistry()
   for (const off of teardowns) if (typeof off === 'function') off()
 }
 
-// ── ② hub 先装：左栏只有 1 条，且 6 个页签齐全 ───────────────────────────────
+// ── ② hub 先装：左栏只有 1 条，且 5 个页签齐全 ───────────────────────────────
 resetRegistry()
 {
   const host = createHost()
@@ -217,7 +216,7 @@ resetRegistry()
   check('hub 在装时左栏只剩 1 条 settings.section', () => {
     assert.deepEqual(host.liveSectionIds(), ['tlsettings'])
   })
-  check('hub 收齐 6 个页签且顺序沿用原 order', () => {
+  check('hub 收齐 5 个页签且顺序沿用原 order', () => {
     const tabs = globalThis.__DSH_TL_SETTINGS_TABS__.getSnapshot()
     assert.deepEqual(
       tabs.map((tab) => tab.id),
@@ -230,23 +229,23 @@ resetRegistry()
     for (const tab of tabs) assert.equal(typeof tab.label(), 'string')
   })
 
-  // ── ③ 真的把 hub 渲染出来：tablist 里应有 6 个 tab ─────────────────────────
+  // ── ③ 真的把 hub 渲染出来：tablist 里应有 5 个 tab ─────────────────────────
   const container = window.document.createElement('div')
   window.document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)
-  check('hub 渲染出 6 个 role=tab 的页签', () => {
+  check('hub 渲染出 5 个 role=tab 的页签', () => {
     act(() => {
       root.render(React.createElement(host.liveSections()[0].component, { close() {} }))
     })
     const tabs = container.querySelectorAll('[role="tab"]')
-    assert.equal(tabs.length, 6, `实际 ${tabs.length} 个`)
+    assert.equal(tabs.length, 5, `实际 ${tabs.length} 个`)
     const selected = container.querySelectorAll('[role="tab"][aria-selected="true"]')
     assert.equal(selected.length, 1, '必须恰好一个页签处于选中态')
     assert.equal(container.querySelectorAll('[role="tabpanel"]').length, 1)
   })
 
-  // ── ④ hub 卸载：6 条栏目自动回来 ───────────────────────────────────────────
-  check('hub 卸载后 6 条栏目自动恢复', () => {
+  // ── ④ hub 卸载：5 条栏目自动回来 ───────────────────────────────────────────
+  check('hub 卸载后 5 条栏目自动恢复', () => {
     for (const off of hubEffects) off()
     assert.deepEqual(host.liveSectionIds().sort(), [...EXPECTED_TABS].sort())
   })
@@ -266,10 +265,10 @@ resetRegistry()
   const before = host.liveSectionIds().length
   applyBundle(loadBundle(BUNDLES.at(-1)), host.ctx)
   check('消费方先装、hub 后装：旧栏目被摘掉只剩 hub 一条', () => {
-    assert.equal(before, 6, `先装了 ${before} 条`)
+    assert.equal(before, 5, `先装了 ${before} 条`)
     assert.deepEqual(host.liveSectionIds(), ['tlsettings'])
   })
-  check('后装的 hub 同样拿到 6 个页签', () => {
+  check('后装的 hub 同样拿到 5 个页签', () => {
     const tabs = globalThis.__DSH_TL_SETTINGS_TABS__.getSnapshot()
     assert.deepEqual(tabs.map((tab) => tab.id), EXPECTED_TABS)
   })

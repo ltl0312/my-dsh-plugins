@@ -1,12 +1,12 @@
 """tlembed embedder: load bge-small-zh-v1.5 (int8 ONNX) and encode text.
 
 Why this module exists at all / why Python:
-  * The Node side of this machine has no ONNX runtime at all (it would mean a
-    native module compiled against a *different* Node ABI than the Electron
-    carrier's — the exact failure recorded in packages/tlmemory/src/sqlite.ts).
+  * The Node side of this machine has no ONNX runtime at all, and pulling a
+    native addon would pin the ABI to the install-time Node instead of the
+    Electron carrier that actually loads the plugin.
   * Python already has onnxruntime 1.23.2 + numpy 1.26.1 + tokenizers 0.23.1,
-    all pure wheels. So the model lives in a sidecar process, and the host
-    talks to it over loopback HTTP (see server.py).
+    all pure wheels. So the model lives in a sidecar process, and the Node
+    backend talks to it over loopback HTTP (see server.py).
 
 Contract (kept deliberately dumb):
   Embedder(model_dir).encode(list[str]) -> numpy.ndarray[n, dim] float32, L2-normalized.

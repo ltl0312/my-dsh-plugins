@@ -1,17 +1,15 @@
 // packages/tlembed/src/client/SettingsPage.tsx
 //
-// 设置面板本体：模式选择 + 参数表单 + 保存/恢复默认/重建索引。
+// 设置面板本体：参数表单 + 保存/恢复默认。
 //
 // 约定：
 // - 渲染只用内联样式，不依赖宿主的 CSS 变量（版本之间会改名），深色/浅色都靠 inherit。
 // - 所有 remote 调用都过 unwrap()，失败落到面板上的一行提示，绝不让异常逃出组件。
-// - 「重建索引」不是本地动作：它把时间戳写进配置当命令，宿主重载插件后由
-//   tlembed 自己执行一次。
+// - 面板只改本地嵌入服务的配置；索引与重嵌由调用方自己管理，所以这里没有召回模式或重建按钮。
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import type { ReactElement } from 'react'
 import type { ConfigOp, RemoteSettingsLike } from './host.js'
 import {
-  CHANNEL_MODES,
   SETTINGS_NS,
   buildSavePlan,
   draftOf,
@@ -19,11 +17,10 @@ import {
   isDirty,
   isConflict,
   pickNamespace,
-  reindexOp,
   resetField,
   unwrap,
 } from './model.js'
-import type { ChannelModeValue, DescribeView, FieldDraft, FieldSpec } from './model.js'
+import type { DescribeView, FieldDraft, FieldSpec } from './model.js'
 import { format } from './i18n.js'
 
 export interface SectionProps {
@@ -105,7 +102,7 @@ const inputStyle: React.CSSProperties = {
   borderRadius: 6,
 }
 
-function buttonStyle(active: boolean, disabled: boolean): React.CSSProperties {
+function buttonStyle(disabled: boolean): React.CSSProperties {
   return {
     padding: '5px 10px',
     font: 'inherit',
@@ -113,8 +110,8 @@ function buttonStyle(active: boolean, disabled: boolean): React.CSSProperties {
     color: 'inherit',
     cursor: disabled ? 'not-allowed' : 'pointer',
     opacity: disabled ? 0.5 : 1,
-    background: active ? 'rgba(80,150,255,0.18)' : 'rgba(128,128,128,0.12)',
-    border: `1px solid ${active ? 'rgba(80,150,255,0.65)' : 'rgba(128,128,128,0.32)'}`,
+    background: 'rgba(128,128,128,0.12)',
+    border: '1px solid rgba(128,128,128,0.32)',
     borderRadius: 6,
   }
 }
@@ -180,7 +177,6 @@ export function TlembedSettingsSection(props: SectionProps): ReactElement {
   }, [describeView, namespace])
 
   const dirty = isDirty(fields, draft)
-  const mode = String(draft['mode'] ?? 'hybrid') as ChannelModeValue
 
   const setValue = useCallback((key: string, value: string | boolean) => {
     setDraft((previous) => ({ ...previous, [key]: value }))
@@ -218,26 +214,6 @@ export function TlembedSettingsSection(props: SectionProps): ReactElement {
     }
   }, [applyDescribe, draft, fields, load, namespace, revision, settings, t])
 
-  const reindex = useCallback(async () => {
-    if (settings === undefined || namespace === undefined) return
-    setBusy(true)
-    try {
-      const result = unwrap<DescribeView>((await settings.mutate(namespace, [reindexOp()], revision)) as DescribeView)
-      if (!result.ok) {
-        setNotice({ kind: 'error', text: isConflict(result.message) ? t('conflict') : result.message })
-        await load()
-        return
-      }
-      if (result.value !== undefined) applyDescribe(result.value)
-      else await load()
-      setNotice({ kind: 'info', text: t('reindex_sent') })
-    } catch (error) {
-      setNotice({ kind: 'error', text: error instanceof Error ? error.message : String(error) })
-    } finally {
-      setBusy(false)
-    }
-  }, [applyDescribe, load, namespace, revision, settings, t])
-
   const restoreDefaults = useCallback(() => {
     let next: FieldDraft = { ...draft }
     for (const field of fields) next = resetField(field, next)
@@ -266,8 +242,6 @@ export function TlembedSettingsSection(props: SectionProps): ReactElement {
     )
   }
 
-  const modeNoteKey = `mode_note_${CHANNEL_MODES.includes(mode) ? mode : 'hybrid'}`
-
   return (
     <div style={box}>
       <div>
@@ -283,74 +257,52 @@ export function TlembedSettingsSection(props: SectionProps): ReactElement {
       ) : null}
 
       <div style={group}>
-        <div style={labelStyle}>{t('mode')}</div>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-          {CHANNEL_MODES.map((value) => (
-            <button
-              key={value}
-              type="button"
-              style={buttonStyle(mode === value, !mutable || busy)}
-              disabled={!mutable || busy}
-              onClick={() => setValue('mode', value)}
-            >
-              {t(`mode_${value}`)}
-            </button>
-          ))}
-        </div>
-        <div style={hintStyle}>{t(modeNoteKey)}</div>
-      </div>
-
-      <div style={group}>
-        {fields
-          .filter((field) => field.key !== 'mode')
-          .map((field) => (
-            <div key={field.key} style={row}>
-              <label style={labelStyle} htmlFor={`tlembed-${field.key}`}>
-                {t(`field_${field.key}`)}
-              </label>
-              <div>
-                {field.type === 'boolean' ? (
-                  <input
-                    id={`tlembed-${field.key}`}
-                    type="checkbox"
-                    checked={draft[field.key] === true}
-                    disabled={!mutable || busy}
-                    onChange={(event) => setValue(field.key, event.target.checked)}
-                  />
-                ) : (
-                  <input
-                    id={`tlembed-${field.key}`}
-                    style={inputStyle}
-                    type={field.type === 'number' ? 'text' : 'text'}
-                    inputMode={field.type === 'number' ? 'decimal' : undefined}
-                    value={String(draft[field.key] ?? '')}
-                    placeholder={field.defaultText ?? ''}
-                    disabled={!mutable || busy}
-                    onChange={(event) => setValue(field.key, event.target.value)}
-                  />
-                )}
-                {t(`field_${field.key}_hint`) !== `field_${field.key}_hint` ? (
-                  <div style={hintStyle}>{t(`field_${field.key}_hint`)}</div>
-                ) : null}
-              </div>
+        {fields.map((field) => (
+          <div key={field.key} style={row}>
+            <label style={labelStyle} htmlFor={`tlembed-${field.key}`}>
+              {t(`field_${field.key}`)}
+            </label>
+            <div>
+              {field.type === 'boolean' ? (
+                <input
+                  id={`tlembed-${field.key}`}
+                  type="checkbox"
+                  checked={draft[field.key] === true}
+                  disabled={!mutable || busy}
+                  onChange={(event) => setValue(field.key, event.target.checked)}
+                />
+              ) : (
+                <input
+                  id={`tlembed-${field.key}`}
+                  style={inputStyle}
+                  type="text"
+                  inputMode={field.type === 'number' ? 'decimal' : undefined}
+                  value={String(draft[field.key] ?? '')}
+                  placeholder={field.defaultText ?? ''}
+                  disabled={!mutable || busy}
+                  onChange={(event) => setValue(field.key, event.target.value)}
+                />
+              )}
+              {t(`field_${field.key}_hint`) !== `field_${field.key}_hint` ? (
+                <div style={hintStyle}>{t(`field_${field.key}_hint`)}</div>
+              ) : null}
             </div>
-          ))}
+          </div>
+        ))}
       </div>
 
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-        <button type="button" style={buttonStyle(false, !mutable || busy || !dirty)} disabled={!mutable || busy || !dirty} onClick={() => void save()}>
+        <button type="button" style={buttonStyle(!mutable || busy || !dirty)} disabled={!mutable || busy || !dirty} onClick={() => void save()}>
           {busy ? t('saving') : t('save')}
         </button>
-        <button type="button" style={buttonStyle(false, !mutable || busy)} disabled={!mutable || busy} onClick={restoreDefaults}>
+        <button type="button" style={buttonStyle(!mutable || busy)} disabled={!mutable || busy} onClick={restoreDefaults}>
           {t('reset')}
-        </button>
-        <button type="button" style={buttonStyle(false, !mutable || busy)} disabled={!mutable || busy} onClick={() => void reindex()}>
-          {busy ? t('reindexing') : t('reindex')}
         </button>
       </div>
 
       <div style={group}>
         <div style={labelStyle}>{t('status_title')}</div>
+        <div style={hintStyle}>{t('status_prime_hint')}</div>
         <div style={hintStyle}>{t('status_hint')}</div>
       </div>
     </div>

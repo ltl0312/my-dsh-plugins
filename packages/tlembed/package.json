@@ -1,8 +1,8 @@
 {
   "name": "dsh-plugin-tlembed",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "license": "MIT",
-  "description": "Local semantic-recall sidecar for dsh: a loopback-only Python embedding service (bge-small-zh-v1.5, int8) that turns tlmemory's FTS-only recall into an honest hybrid FTS+vector channel, degrading back to FTS when it is gone",
+  "description": "OpenAI-compatible local embedding backend for dsh-prime-memory: a loopback-only Node HTTP server (POST /v1/embeddings) backed by a Python ONNX sidecar running bge-small-zh-v1.5 (int8, 512 dimensions)",
   "type": "module",
   "packageManager": "pnpm@12.4.2",
   "devEngines": {
@@ -65,7 +65,9 @@
     "plugin",
     "embedding",
     "vector",
-    "semantic-recall",
+    "openai-compatible",
+    "embeddings-api",
+    "prime-memory",
     "bge",
     "onnxruntime",
     "sidecar"

@@ -51,10 +51,6 @@ window.__ModuleLoader__.load({
     const EXT_PREFIX = 'ext:'
     /** 入口在侧栏里的显示名：不露包名，读起来像宿主自带的一个功能区。 */
     const ENTRY_LABEL = '收纳'
-    const REFRESH_ID = 'tlbd:refresh'
-    const REFRESH_LABEL = '刷新'
-    /** 界面右上角那排图标所在的插槽（主栏头部右对齐工具区），刷新按钮挂这里。 */
-    const HEADER_SLOT = 'conversation.session.header.utilities'
 
     /** 浮层行的固定高度（34px 行 + 2px 间距），拖拽位移换算成行数全靠它。 */
     const ROW_H = 36
@@ -90,9 +86,9 @@ window.__ModuleLoader__.load({
       return !!value && typeof value === 'object' && !Array.isArray(value)
     }
 
-    /** 保留 id：本插件自用的节点（收纳入口 / 刷新按钮），永远不进条目列表与配置。 */
+    /** 保留 id：本插件自用的节点（收纳入口），永远不进条目列表与配置。 */
     function isReservedId(id) {
-      return id === SELF_ID || id === REFRESH_ID
+      return id === SELF_ID
     }
 
     /** 把任意来源的条目数组清洗成 {id, isCollapsed, order}，丢弃自身与重复 id。 */
@@ -282,42 +278,8 @@ window.__ModuleLoader__.load({
      * 图标（全部内联 SVG，stroke=currentColor；宿主未注册 component 时兜底）
      * ================================================================== */
 
-    /* ==================================================================
-     * 刷新
-     * 桌面端没有键盘刷新通道（F5 / Ctrl+R 被宿主拦掉），但 JS 触发的
-     * location.reload() 仍然有效 —— 宿主自己的设置面板「重新载入」就是一
-     * 模一样的 `globalThis.location.reload()`。reload 后客户端 boot 包会被
-     * 重新组装，因此插件更新不必重启整个桌面应用。
-     * reloadImpl 是可替换的接缝，冒烟台与单测用它验证「点一下只 reload 一次」。
-     * ================================================================== */
-
-    function defaultReload() {
-      const loc = typeof window !== 'undefined' ? window.location : null
-      if (!loc) return
-      try {
-        loc.reload()
-      } catch (err) {
-        loc.href = loc.href
-      }
-    }
-
-    let reloadImpl = defaultReload
-
-    function setReloadImpl(next) {
-      reloadImpl = typeof next === 'function' ? next : defaultReload
-    }
-
-    function requestReload() {
-      try {
-        reloadImpl()
-      } catch (err) {
-        console.warn('[tlbetterdsh] reload failed', err)
-      }
-    }
-
     const ICONS = {
       drawer: ['M3.5 6.5h17', 'M3.5 11.5h11.5', 'M3.5 16.5h7', 'M18 13.5v6', 'M15.6 17.1 18 19.5l2.4-2.4'],
-      refresh: ['M19.5 11.5a7.5 7.5 0 1 1-2.2-5.3', 'M19.5 4.2V9.6H14.1'],
       grip: ['M9 7h.01', 'M15 7h.01', 'M9 12h.01', 'M15 12h.01', 'M9 17h.01', 'M15 17h.01'],
       edit: ['M4 20h4L18.5 9.5l-4-4L4 16v4z', 'M13.5 6.5l4 4'],
       check: ['M4.5 12.5l5 5 10-11'],
@@ -623,61 +585,6 @@ window.__ModuleLoader__.load({
      * 常驻区（portal 进宿主侧栏）
      * ================================================================== */
 
-    /* ==================================================================
-     * 界面右上角的刷新按钮（注册进宿主主栏头部右侧的工具区）
-     *
-     * 桌面端拦掉了 F5 / Ctrl+R；宿主设置面板里的「重新载入」也是直接调
-     * globalThis.location.reload()，所以这里同样只发一次 reload 调用，
-     * 不接管任何键盘事件，也不和宿主的快捷键抢通道。
-     * ================================================================== */
-
-    /* 会话头部工具区是「会话作用域」：没打开会话时整排不会渲染。
-     * 用一个模块级开关记住这枚按钮现在有没有真的挂上去，
-     * 没挂上时由 Navigator 在同一个位置画一枚兜底按钮，避免用户找不到刷新。 */
-    let headerCellMounted = false
-    const headerMountWatchers = new Set()
-
-    function setHeaderCellMounted(next) {
-      if (headerCellMounted === next) return
-      headerCellMounted = next
-      headerMountWatchers.forEach((fn) => {
-        try { fn(next) } catch (err) { /* ignore */ }
-      })
-    }
-
-    function useHeaderCellMounted() {
-      const [mounted, setMounted] = React.useState(headerCellMounted)
-      React.useEffect(() => {
-        headerMountWatchers.add(setMounted)
-        setMounted(headerCellMounted)
-        return () => { headerMountWatchers.delete(setMounted) }
-      }, [])
-      return mounted
-    }
-
-    function refreshButton(extraClassName, dataAttr) {
-      return h('button', {
-        type: 'button',
-        className: 'tlbd-hbtn' + (extraClassName ? ' ' + extraClassName : ''),
-        title: REFRESH_LABEL + '（重新载入界面，等同于刷新页面）',
-        'aria-label': REFRESH_LABEL + '（重新载入界面，等同于刷新页面）',
-        [dataAttr]: '',
-        onPointerDown: (event) => event.stopPropagation(),
-        onClick: (event) => {
-          event.stopPropagation()
-          requestReload()
-        },
-      }, icon('refresh', 16))
-    }
-
-    function HeaderRefresh() {
-      React.useEffect(() => {
-        setHeaderCellMounted(true)
-        return () => setHeaderCellMounted(false)
-      }, [])
-      return refreshButton('', 'data-tlbd-refresh')
-    }
-
     function Dock(props) {
       const { items, activeId, rail, isOpen, onSelect, onToggle, buttonRef } = props
       const pinned = items.filter((item) => !item.isCollapsed)
@@ -925,8 +832,6 @@ window.__ModuleLoader__.load({
 
       const revision = useSlotRevision(ctx)
       const activeId = useActivePanelId(ctx)
-      /** 会话头部有没有真的把这枚刷新按钮挂出来（没挂上就在右上角补兜底）。 */
-      const headerMounted = useHeaderCellMounted()
       const discovered = useMemo(() => readDiscovered(ctx), [ctx, revision])
       /** 认领来的外部行：不在 sidebar.panellist 里，只能按 DOM 认领（如「记忆看板」）。 */
       const [extras, setExtras] = useState([])
@@ -1347,14 +1252,7 @@ window.__ModuleLoader__.load({
         document.body
       ) : null
 
-      /* 会话头部工具区只在打开会话后才渲染；没渲染时在同一个右上角补一枚兜底按钮，
-       * 头部一挂上（headerMounted === true）兜底立即消失，不会出现两枚。 */
-      const floating = headerMounted ? null : ReactDOM.createPortal(
-        h('div', { className: 'tlbd-float' }, refreshButton('tlbd-hbtn-float', 'data-tlbd-refresh-float')),
-        document.body
-      )
-
-      return h(React.Fragment, null, dock, panel, floating)
+      return h(React.Fragment, null, dock, panel)
     }
 
     /* ==================================================================
@@ -1617,7 +1515,7 @@ window.__ModuleLoader__.load({
       return state
     }
 
-    /** 折叠条自己的错误边界：任何异常都只让这一块消失，不影响导航与刷新。 */
+    /** 折叠条自己的错误边界：任何异常都只让这一块消失，不影响侧栏导航。 */
     class FoldBoundary extends React.Component {
       static getDerivedStateFromError() {
         return { failed: true }
@@ -1921,32 +1819,14 @@ window.__ModuleLoader__.load({
         console.warn('[tlbetterdsh] workspace fold slot unavailable', err)
       }
 
-      /* 刷新按钮：挂到界面右上角那排图标所在的工具区（会话作用域，每个会话一份）。 */
-      let offHeader = null
-      try {
-        offHeader = ctx.slots.inject(HEADER_SLOT, () => ctx.slots.register({
-          name: HEADER_SLOT,
-          id: REFRESH_ID,
-          order: 80,
-          label: () => REFRESH_LABEL,
-        }, HeaderRefresh))
-      } catch (err) {
-        console.warn('[tlbetterdsh] header utilities slot unavailable', err)
-      }
-
-      const dispose = typeof ctx.effect === 'function' ? ctx.effect(() => () => {
+     const dispose = typeof ctx.effect === 'function' ? ctx.effect(() => () => {
         try {
           if (typeof off === 'function') off()
         } catch (err) {
           /* ignore */
         }
-        try {
-          if (typeof offHeader === 'function') offHeader()
-        } catch (err) {
-          /* ignore */
-        }
-        try {
-          if (typeof offWorkspaces === 'function') offWorkspaces()
+       try {
+         if (typeof offWorkspaces === 'function') offWorkspaces()
         } catch (err) {
           /* ignore */
         }
@@ -1995,20 +1875,6 @@ window.__ModuleLoader__.load({
       '.tlbd-rail{gap:12px;margin-bottom:12px}',
       '.tlbd-rail .tlbd-row{width:36px;min-height:36px;height:36px;padding:0;justify-content:center;',
       'border-inline:0;background-clip:border-box}',
-      /* 界面右上角的刷新按钮：跟宿主那排图标同尺寸（28×28）、同圆角、同 hover 底色。 */
-      '.tlbd-hbtn{flex:none;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;',
-      'border:1px solid transparent;border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer}',
-      '.tlbd-hbtn:hover{background-color:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}',
-      '.tlbd-hbtn:active{transform:scale(.94)}',
-      '.tlbd-hbtn:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-alias-brand-primary);outline-offset:-2px}',
-      '.tlbd-hbtn .tlbd-svg{width:16px;height:16px}',
-      /* 兜底：没有打开会话、头部工具区整排不渲染时，同一个位置（右上角）自己画一枚 */
-      /* 兜底位：桌面端的原生窗口按钮（最小化/最大化/关闭）画在页面最右上角，
-         高度约 32–40px、横向一百多像素，任何 DOM 元素叠上去都会跟它重叠。
-         所以这一枚固定落在原生按钮带**下方**，与主栏右缘对齐。 */
-      '.tlbd-float{position:fixed;top:44px;right:18px;z-index:60;display:flex;align-items:center;pointer-events:auto}',
-      '.tlbd-hbtn-float{background:color-mix(in srgb,var(--dsw-alias-bg-layer-1,#1b1d22) 74%,transparent);',
-      'border-color:var(--dsw-alias-border-l1,transparent);backdrop-filter:blur(10px) saturate(140%)}',
       '.tlbd-rail .tlbd-label,.tlbd-rail .tlbd-entry-count{display:none}',
 
       /* ---- 工作区折叠条（挂在宿主工作区树下方，跟随列表滚动） ---- */
@@ -2123,12 +1989,6 @@ window.__ModuleLoader__.load({
       apply,
       __internals: {
         SELF_ID,
-        REFRESH_ID,
-        REFRESH_LABEL,
-        HEADER_SLOT,
-        requestReload,
-        setReloadImpl,
-        defaultReload,
         SLOT_KEY,
         STORAGE_KEY,
         CONFIG_VERSION,

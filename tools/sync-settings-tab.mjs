@@ -3,10 +3,10 @@
 // 把「TL 设置页合流协议」的 canonical 源分发到每个消费插件。
 //
 //   canonical: packages/tlsettings/src/client/settings-tab.ts
-//   TS 副本  : packages/{tlmemory,tlsearch,tlembed,tlnotify,tlcost}/src/client/settings-tab.ts
+//   TS 副本  : packages/{tlsearch,tlembed,tlnotify,tlcost}/src/client/settings-tab.ts
 //   内联副本 : packages/tlrp/client.js  （marker 区间内，esbuild 转译后的 JS）
 //
-// 为什么要有副本而不是直接跨包 import：这六个插件的客户端 bundle 是彼此独立的
+// 为什么要有副本而不是直接跨包 import：这些插件的客户端 bundle 是彼此独立的
 // IIFE，由宿主逐个加载，包之间没有运行时模块解析（`dsh.client.external` 只放行
 // react）。跨包 import 会把同一个协议编进两份不同的模块实例里，反而更容易走岔。
 // 所以做法是「一份权威源 + 生成副本 + 漂移校验」。
@@ -25,7 +25,7 @@ const repoRoot = resolve(here, '..')
 const CANONICAL = join(repoRoot, 'packages', 'tlsettings', 'src', 'client', 'settings-tab.ts')
 const BODY_MARKER = '/** 全局注册表键。所有副本必须一字不差。 */'
 
-const TS_TARGETS = ['tlmemory', 'tlsearch', 'tlembed', 'tlnotify', 'tlcost'].map((pkg) =>
+const TS_TARGETS = ['tlsearch', 'tlembed', 'tlnotify', 'tlcost'].map((pkg) =>
   join(repoRoot, 'packages', pkg, 'src', 'client', 'settings-tab.ts'),
 )
 const TLRP_CLIENT = join(repoRoot, 'packages', 'tlrp', 'client.js')

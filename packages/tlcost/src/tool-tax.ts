@@ -22,7 +22,11 @@ export interface ToolTaxReport {
 
 const OWNER_RULES: Array<{ owner: string; pattern: RegExp }> = [
   { owner: 'mcp', pattern: /^mcp__([a-z0-9_]+?)__/i },
+  // 旧 tlmemory_* 工具名只出现在历史会话的 request/header 里，保留归类。
   { owner: 'tlmemory', pattern: /^tlmemory[_:]/ },
+  // dsh-prime-memory 注册的工具：memory_*（dist/tools/index.js）以及唯一的非前缀名
+  // conversation_search（L0 原始对话检索，同文件注册）。
+  { owner: 'prime-memory', pattern: /^(?:memory[_:]|conversation_search$)/ },
   { owner: 'tlsearch', pattern: /^tlsearch[_:]/ },
   { owner: 'harness-core', pattern: /^(ops_|read$|write$|edit$|glob$|grep$|bash$|pwsh$|apply_patch$|read_file$|write_file$)/ },
   { owner: 'browser', pattern: /^browser_/ },

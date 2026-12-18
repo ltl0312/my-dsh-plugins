@@ -1,0 +1,55 @@
+{
+  "name": "dsh-plugin-prime-memory-workspace",
+  "version": "0.1.0",
+  "private": true,
+  "description": "dsh-prime-memory 的只读配套面板：按工作区（含「公共」桶）查看记忆记录、按关键词/类型/退场筛选，并按当前工作区范围导出 CSV。不修改 prime-memory，只调用只读的 list-records RPC。",
+  "license": "MIT",
+  "type": "module",
+  "main": "./index.cjs",
+  "module": "./index.js",
+  "icon": "./icon.svg",
+  "exports": {
+    ".": {
+      "import": "./index.js",
+      "require": "./index.cjs"
+    },
+    "./client": {
+      "default": "./client.js"
+    },
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "index.cjs",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20",
+    "dsh": ">=0.2.1-rc.2 <0.4.0"
+  },
+  "scripts": {
+    "test": "node --test test/client-pure.test.mjs",
+    "check:client": "node --check client.js && node --check index.js"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "dsh-bundle",
+    "prime-memory",
+    "workspace"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true
+    }
+  }
+}

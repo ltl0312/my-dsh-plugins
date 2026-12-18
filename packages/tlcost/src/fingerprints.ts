@@ -16,6 +16,7 @@ interface Rule {
 export const HEADING_RULES: Rule[] = [
   { label: 'operator', pattern: /operator\s*authorization|操作员授权/i },
   { label: 'tlrp-state', pattern: /tlrp\s*(?:运行时状态|runtime\s*state)/i },
+  // 旧 tlmemory 记忆桥已退役；规则只留给历史会话，新注入不再产生这个标题。
   { label: 'memory-bridge', pattern: /tlmemory\s*(?:记忆桥|memory\s*bridge)/i },
   { label: 'aegis', pattern: /aegis/i },
   { label: 'skill-catalog', pattern: /available[_\s-]*skills|技能(?:目录|清单)/i },
@@ -25,6 +26,13 @@ export const HEADING_RULES: Rule[] = [
 export const CONTENT_RULES: Rule[] = [
   { label: 'skill-catalog', pattern: /<available_skills>/i },
   { label: 'memory-context', pattern: /<long_term_memory_context>/i },
+  // dsh-prime-memory 自动注入的块（v0.32.2 dist/hooks/recall.js 实际发出的开标签）：
+  // <user-persona> 画像、<scene-navigation> 场景导航、<memory-tools-guide> 工具指南、
+  // <relevant-memories> / <relevant-scenes> 按需召回。都是长期记忆载体，归到 memory-context。
+  {
+    label: 'memory-context',
+    pattern: /<(?:user-persona|scene-navigation|memory-tools-guide|relevant-memories|relevant-scenes)>/i,
+  },
   { label: 'aegis', pattern: /<AEGIS_DSH_ROUTING_BOOTSTRAP>/i },
 ]
 
