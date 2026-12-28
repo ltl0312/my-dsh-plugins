@@ -206,7 +206,6 @@ export function applyDshAdapter(
     const rawClient = clientFactory(conn)
     const origRequest = rawClient.request.bind(rawClient)
     const boundBaseUrl = conn.baseUrl
-    let retried = false
     rawClient.request = async <T>(
       method: string,
       route: string,
@@ -214,11 +213,10 @@ export function applyDshAdapter(
       reqOpts?: { timeoutMs?: number },
     ) => {
       const res = await origRequest<T>(method, route, body, reqOpts)
-      if ((res.status === 0 || res.status === 401) && !retried && !disposed) {
-        retried = true
+      if ((res.status === 0 || res.status === 401) && !disposed) {
         invalidateDaemonConn(boundBaseUrl)
         const freshConn = await getDaemonConn({ verifyHealth: true })
-        if (freshConn && (freshConn.baseUrl !== boundBaseUrl || freshConn.token !== conn.token)) {
+        if (freshConn) {
           const freshClient = clientFactory(freshConn)
           return freshClient.request<T>(method, route, body, reqOpts)
         }

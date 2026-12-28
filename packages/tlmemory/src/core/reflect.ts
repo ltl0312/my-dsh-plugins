@@ -17,7 +17,7 @@ import {
   type ScopedSearchFn,
 } from './recall.js'
 import { classifyValidity, type SearchResultV3 } from './search.js'
-import type { HarnessPolicy, MemoryFamily, PageRecord, ValidityAxis } from './types.js'
+import type { HarnessPolicy, MemoryFamily, MemoryVisibility, PageRecord, ValidityAxis } from './types.js'
 import type { VectorChannel } from './vector-channel.js'
 
 export const REFLECT_ATTRIBUTION_HEADER = '🧠 From tlmemory'
@@ -58,6 +58,7 @@ export interface ReflectRequest {
   query: string
   harness?: string
   bankId?: string
+  visibility?: MemoryVisibility
   charId?: string
   partitions?: MemoryPartition[]
   policy?: HarnessPolicy
@@ -259,6 +260,7 @@ function findMatchingPages(
   query: string,
   opts: {
     bankId?: string
+    visibility?: MemoryVisibility
     charId?: string
     partitions: MemoryPartition[]
     allowRpLore: boolean
@@ -269,8 +271,10 @@ function findMatchingPages(
   const terms = buildQueryTerms(query)
   if (terms.length === 0) return []
 
+  const effectiveBankId = opts.visibility === 'global' ? 'global' : opts.bankId
   const pages = db.listPages({
-    ...(opts.bankId ? { bankId: opts.bankId } : {}),
+    ...(effectiveBankId ? { bankId: effectiveBankId } : {}),
+    ...(opts.visibility ? { visibility: opts.visibility } : {}),
     partitions: opts.partitions,
     ...(opts.charId ? { charId: opts.charId } : {}),
   })
@@ -480,6 +484,7 @@ export async function reflect(deps: ReflectDeps, req: ReflectRequest): Promise<R
       cleanQuery,
       {
         bankId: req.bankId,
+        visibility: req.visibility,
         charId: req.charId,
         family: req.family,
         originHarness: req.originHarness,
@@ -493,6 +498,7 @@ export async function reflect(deps: ReflectDeps, req: ReflectRequest): Promise<R
     Promise.resolve(
       findMatchingPages(deps.db, cleanQuery, {
         bankId: req.bankId,
+        visibility: req.visibility,
         charId: req.charId,
         partitions: scopePolicy.partitions,
         allowRpLore: scopePolicy.allowRpLore,

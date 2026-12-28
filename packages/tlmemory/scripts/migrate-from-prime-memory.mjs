@@ -398,11 +398,17 @@ function extractDshMemoryYamlConfig(patchPath) {
 }
 
 function buildConfigPatchFromPrimeYaml(raw, scrubber) {
-  // dsh-prime-memory nests runtime settings (directBaseURL, directApiKey, embedRemoteBaseURL, ...) under `config.live`
-  const effective =
-    raw && typeof raw.live === 'object' && raw.live !== null && !Array.isArray(raw.live)
-      ? { ...raw.live, ...raw }
-      : raw
+  // dsh-prime-memory nests runtime settings (directBaseURL, directApiKey, embedRemoteBaseURL, ...) under `config.live`.
+  // Overlay only non-empty outer keys from `raw` so blank placeholders never shadow populated `raw.live` values.
+  const hasLive = raw && typeof raw.live === 'object' && raw.live !== null && !Array.isArray(raw.live)
+  let effective = raw && typeof raw === 'object' && !Array.isArray(raw) ? { ...raw } : {}
+  if (hasLive) {
+    effective = { ...raw.live }
+    for (const [k, v] of Object.entries(raw)) {
+      if (k === 'live') continue
+      if (v !== undefined && v !== null && v !== '') effective[k] = v
+    }
+  }
   const patch = {}
   const distill = {}
   const embedding = {}
@@ -492,10 +498,13 @@ function buildConfigPatchFromPrimeYaml(raw, scrubber) {
   }
 
   // Register any additional secret-shaped raw/live keys with the scrubber.
-  for (const [k, v] of Object.entries(effective)) {
-    if (SECRET_KEY_RE.test(k) && typeof v === 'string' && v.trim()) {
-      scrubber.add(v)
-      if (!secretFields.includes(k)) secretFields.push(k)
+  for (const source of [hasLive ? raw.live : null, raw, effective]) {
+    if (!source || typeof source !== 'object' || Array.isArray(source)) continue
+    for (const [k, v] of Object.entries(source)) {
+      if (SECRET_KEY_RE.test(k) && typeof v === 'string' && v.trim()) {
+        scrubber.add(v)
+        if (!secretFields.includes(k)) secretFields.push(k)
+      }
     }
   }
 
@@ -1202,6 +1211,8 @@ function main() {
 
     const nowMs = Date.now()
     let graphSkippedEdges = 0
+    let graphSkippedConceptEdges = 0
+    let graphSkippedMissingRefEdges = 0
 
     try {
       targetDb.transaction(() => {
@@ -1492,12 +1503,37 @@ function main() {
           graphNodeIdMap.set(srcId, targetId)
         }
 
-        for (const ge of selectAllRows(sourceMemDb, 'graph_edges')) {
+        const conceptRows = selectAllRows(sourceMemDb, 'graph_concepts')
+        const conceptNodeIds = new Set(
+          conceptRows.map((gc) => String(gc.concept_id ?? gc.id ?? '').trim()).filter(Boolean),
+        )
+        const edgeStatusRank = (row) => {
+          const st = String(row?.status ?? '').trim().toLowerCase()
+          if (st === 'active') return 2
+          if (st === 'superseded' || st === 'archived') return 0
+          return 1
+        }
+        // Sort active edges last so ON CONFLICT DO UPDATE preserves active edges over superseded/archived duplicates.
+        const sortedGraphEdges = selectAllRows(sourceMemDb, 'graph_edges').slice().sort((a, b) => {
+          const rankDiff = edgeStatusRank(a) - edgeStatusRank(b)
+          if (rankDiff !== 0) return rankDiff
+          const aTs = toEpochMs(a.updated_time ?? a.updated_at) ?? 0
+          const bTs = toEpochMs(b.updated_time ?? b.updated_at) ?? 0
+          return aTs - bTs
+        })
+        for (const ge of sortedGraphEdges) {
           const edgeId = String(ge.edge_id ?? ge.id ?? '').trim()
-          const srcMapped = graphNodeIdMap.get(String(ge.from_node_id ?? ge.src_id ?? '').trim())
-          const dstMapped = graphNodeIdMap.get(String(ge.to_node_id ?? ge.dst_id ?? '').trim())
+          const rawSrcId = String(ge.from_node_id ?? ge.src_id ?? '').trim()
+          const rawDstId = String(ge.to_node_id ?? ge.dst_id ?? '').trim()
+          const srcMapped = graphNodeIdMap.get(rawSrcId)
+          const dstMapped = graphNodeIdMap.get(rawDstId)
           if (!edgeId || !srcMapped || !dstMapped) {
             graphSkippedEdges += 1
+            if (conceptNodeIds.has(rawSrcId) || conceptNodeIds.has(rawDstId)) {
+              graphSkippedConceptEdges += 1
+            } else {
+              graphSkippedMissingRefEdges += 1
+            }
             continue
           }
           const bankId = ge.bank_id ? bankResolver.resolve(ge.bank_id).bankId : 'global'
@@ -1548,7 +1584,7 @@ function main() {
             .run(targetEdgeId, bankId, srcMapped, dstMapped, relation, weight, sourceNodeId, JSON.stringify(props), createdAt, updatedAt)
         }
 
-        for (const gc of selectAllRows(sourceMemDb, 'graph_concepts')) {
+        for (const gc of conceptRows) {
           const cid = String(gc.concept_id ?? gc.id ?? '').trim()
           const name = String(gc.name ?? '').trim()
           if (!cid || !name) continue
@@ -1785,7 +1821,11 @@ function main() {
     }
 
     if (graphSkippedEdges > 0) {
-      process.stdout.write(scrubber.scrub(`Note: skipped ${graphSkippedEdges} graph_edges with missing node references\n`))
+      process.stdout.write(
+        scrubber.scrub(
+          `Note: skipped ${graphSkippedEdges} graph_edges (${graphSkippedConceptEdges} concept-endpoint, ${graphSkippedMissingRefEdges} missing node references)\n`,
+        ),
+      )
     }
     process.stdout.write(formatReport(opts, plan.counts, bankResolver.stats(), secretFields, backupInfo, yamlInfo.found, scrubber))
     if (plan.counts.resurrectedTombstones > 0) {

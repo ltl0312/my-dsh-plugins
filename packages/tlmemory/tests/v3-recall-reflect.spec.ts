@@ -719,4 +719,60 @@ describe('reflect', () => {
     ])
     expect(res.sources.filter((s) => s.kind === 'memory')).toHaveLength(5)
   })
+
+  it('threads visibility through RecallEngine and reflect to isolate workspace vs global even when bankId is set', async () => {
+    const db = makeDb()
+    seedNode(db, {
+      extKey: 'vis-ws',
+      bankId: 'repo:vis',
+      scope: 'work',
+      family: 'work',
+      harness: 'dsh',
+      source: 'manual',
+      name: 'ws-vis-rule',
+      content: 'vis-token workspace only rule alpha',
+      keywords: ['vis-token'],
+    })
+    seedNode(db, {
+      extKey: 'vis-global',
+      bankId: 'global',
+      scope: 'core',
+      family: 'work',
+      harness: 'dsh',
+      source: 'manual',
+      name: 'global-vis-rule',
+      content: 'vis-token global only rule beta',
+      keywords: ['vis-token'],
+    })
+
+    const engine = new RecallEngine({ db })
+
+    const wsRecall = await engine.recall({
+      query: 'vis-token',
+      bankId: 'repo:vis',
+      visibility: 'workspace',
+      harness: 'codex',
+    })
+    expect(wsRecall.hits.map((h) => h.name)).toEqual(['ws-vis-rule'])
+
+    const globalRecall = await engine.recall({
+      query: 'vis-token',
+      bankId: 'repo:vis',
+      visibility: 'global',
+      harness: 'codex',
+    })
+    expect(globalRecall.hits.map((h) => h.name)).toEqual(['global-vis-rule'])
+
+    const wsReflect = await reflect(
+      { db },
+      { query: 'vis-token', bankId: 'repo:vis', visibility: 'workspace', harness: 'codex' },
+    )
+    expect(wsReflect.hits.map((h) => h.name)).toEqual(['ws-vis-rule'])
+
+    const globalReflect = await reflect(
+      { db },
+      { query: 'vis-token', bankId: 'repo:vis', visibility: 'global', harness: 'codex' },
+    )
+    expect(globalReflect.hits.map((h) => h.name)).toEqual(['global-vis-rule'])
+  })
 })

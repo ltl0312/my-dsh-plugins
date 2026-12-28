@@ -12,9 +12,11 @@ import {
 } from '../src/daemon/auth.js'
 import { DaemonClient, ensureDaemon } from '../src/daemon/client.js'
 import { SerialTaskQueue } from '../src/daemon/queue.js'
-import { DaemonServer } from '../src/daemon/server.js'
+import { DaemonServer, type DaemonServerOptions } from '../src/daemon/server.js'
+import { createDaemonServer } from '../src/daemon/main.js'
 import { acquireLease } from '../src/daemon/survey-lease.js'
 import { MemoryDB } from '../src/core/db.js'
+import { MarkdownStore } from '../src/core/markdown-store.js'
 import { RecallStateStore } from '../src/core/lifecycle/recall-state.js'
 
 const tempDirs: string[] = []
@@ -47,6 +49,7 @@ async function createRunningDaemon(opts: {
   allowDirs?: string[]
   useFileDb?: boolean
   distPath?: string
+  llm?: DaemonServerOptions['llm']
 } = {}): Promise<{
   server: DaemonServer
   db: MemoryDB
@@ -72,6 +75,7 @@ async function createRunningDaemon(opts: {
     port,
     token,
     recallState,
+    llm: opts.llm,
     importAllowDirs: opts.allowDirs,
     distPath: opts.distPath,
     logLevel: 'silent',
@@ -831,5 +835,78 @@ describe('review fix regressions', () => {
     expect(fs.existsSync(lockDir)).toBe(true)
     const after = JSON.parse(fs.readFileSync(ownerFile, 'utf8')) as { token: string }
     expect(after.token).toBe('different-owner-token')
+  })
+
+  it('wires markdownStore via main.ts so persona-chat.md is injected read-only on POST /api/recall for codex', async () => {
+    const homeDir = makeTempDir('tlmemory-main-persona-')
+    new MarkdownStore(homeDir).writePersona(
+      'chat',
+      { family: 'chat' },
+      'Prefers concise TypeScript reviews and pnpm.\n',
+    )
+    const created = createDaemonServer({ command: 'start', home: homeDir, db: ':memory:', port: 0 })
+    activeServers.push(created.server)
+    activeDbs.push(created.db)
+    expect(await created.server.start()).toBe('bound')
+
+    const token = fs.readFileSync(path.join(homeDir, 'auth.token'), 'utf8').trim()
+    const res = await rawHttpRequest(`${created.server.getBaseUrl()}/api/recall`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ query: 'typescript reviews', harness: 'codex' }),
+    })
+    expect(res.status).toBe(200)
+    const body = JSON.parse(res.body) as { text: string; personaIncluded?: boolean }
+    expect(body.personaIncluded).toBe(true)
+    expect(body.text).toContain('<user-persona source="persona-chat.md" readonly="true">')
+    expect(body.text).toContain('Prefers concise TypeScript reviews and pnpm.')
+  })
+
+  it('defaults POST /api/consolidate with {} to dryRun: true without mutating the DB', async () => {
+    const mockLlm = {
+      complete: vi.fn().mockImplementation(async (req: { prompt: string }) => {
+        const match = /"cluster_id"\s*:\s*"([^"]+)"/.exec(req.prompt)
+        const cid = match ? match[1] : 'c0'
+        return {
+          text: JSON.stringify({
+            summaries: [
+              {
+                cluster_id: cid,
+                name: 'Merged Summary',
+                summary: 'Consolidated summary of duplicate pnpm package manager rules across the project.',
+              },
+            ],
+          }),
+          provider: 'mock',
+          model: 'mock-model',
+        }
+      }),
+    }
+    const { baseUrl, db, token } = await createRunningDaemon({ llm: mockLlm })
+    db.upsertLeaf('repo:cons', ['rules', 'pkg'], 'pnpm rule alpha', 'Use pnpm strictly in repo alpha', ['pnpm', 'install'])
+    db.upsertLeaf('repo:cons', ['rules', 'pkg'], 'pnpm rule beta', 'Use pnpm strictly in repo beta', ['pnpm', 'install'])
+    const before = db.listNodesFiltered({ bankId: 'repo:cons', leavesOnly: true, includeHistorical: true })
+    expect(before).toHaveLength(2)
+
+    const res = await rawHttpRequest(`${baseUrl}/api/consolidate`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: '{}',
+    })
+    expect(res.status).toBe(200)
+    const body = JSON.parse(res.body) as { ok: boolean; dryRun: boolean; applied: unknown[] }
+    expect(body.ok).toBe(true)
+    expect(body.dryRun).toBe(true)
+    expect(body.applied).toEqual([])
+
+    const after = db.listNodesFiltered({ bankId: 'repo:cons', leavesOnly: true, includeHistorical: true })
+    expect(after).toHaveLength(2)
+    expect(after.every((n) => n.status === 'confirmed')).toBe(true)
   })
 })

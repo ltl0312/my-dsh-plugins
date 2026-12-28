@@ -1135,4 +1135,100 @@ describe('migrate-from-prime-memory.mjs', () => {
     expect(rows[1].name).toMatch(/^same-title-[a-zA-Z0-9_-]{1,8}$/)
     db.close()
   })
+
+  it('does not let blank outer raw keys shadow raw.live secrets, prefers active graph_edges, and distinguishes skip reasons', () => {
+    const root = makeTempDir()
+    const sourceMemoryDir = path.join(root, 'source-memory')
+    const targetDbPath = path.join(root, 'tlmemory.db')
+    const homeDir = path.join(root, 'home')
+    const cordisPatchPath = path.join(root, 'cordis.patch.yml')
+    fs.mkdirSync(sourceMemoryDir, { recursive: true })
+
+    const liveKey = 'sk-live-only-secret-value-999'
+    fs.writeFileSync(
+      cordisPatchPath,
+      [
+        '- insert:',
+        '    - id: dsh-memory',
+        '      name: dsh-prime-memory',
+        '      config:',
+        '        directApiKey: ""',
+        '        live:',
+        `          directApiKey: "${liveKey}"`,
+        '          directBaseURL: "https://live.example.invalid/v1"',
+        '          directModel: "live-model"',
+        '',
+      ].join('\n'),
+      'utf8',
+    )
+
+    const memDb = new DatabaseSync(path.join(sourceMemoryDir, 'memory.db'))
+    memDb.exec(`
+      CREATE TABLE l1_records (
+        record_id TEXT PRIMARY KEY, content TEXT NOT NULL, type TEXT, priority INTEGER,
+        scene_name TEXT, session_id TEXT, version INTEGER, timestamp_str TEXT,
+        timestamp_start INTEGER, timestamp_end INTEGER, created_time INTEGER, updated_time INTEGER,
+        metadata_json TEXT, family TEXT, scope TEXT, workspace_id TEXT, repo_key_name TEXT,
+        repo_key_owner TEXT, applicability TEXT, ext_key TEXT, name TEXT, valid_from TEXT,
+        valid_to TEXT, persistence TEXT
+      );
+      CREATE TABLE graph_nodes (
+        node_id TEXT PRIMARY KEY, name TEXT, type TEXT, aliases_json TEXT, tags_json TEXT,
+        current_state TEXT, facts_json TEXT, status TEXT, confidence REAL,
+        source_record_ids_json TEXT, families_json TEXT, created_time INTEGER, updated_time INTEGER
+      );
+      CREATE TABLE graph_edges (
+        edge_id TEXT PRIMARY KEY, from_node_id TEXT, to_node_id TEXT, relation TEXT,
+        status TEXT, valid_from TEXT, valid_to TEXT, confidence REAL,
+        source_record_ids_json TEXT, created_time INTEGER, updated_time INTEGER
+      );
+      CREATE TABLE graph_concepts (
+        concept_id TEXT PRIMARY KEY, name TEXT, category TEXT, aliases_json TEXT,
+        definition TEXT, facts_json TEXT, status TEXT, confidence REAL,
+        source_record_ids_json TEXT, families_json TEXT, created_time INTEGER, updated_time INTEGER
+      );
+    `)
+    memDb.prepare("INSERT INTO graph_nodes (node_id, name, type, status, created_time, updated_time) VALUES ('n1', 'Node A', 'entity', 'active', 1000, 1000)").run()
+    memDb.prepare("INSERT INTO graph_nodes (node_id, name, type, status, created_time, updated_time) VALUES ('n2', 'Node B', 'entity', 'active', 1000, 1000)").run()
+    memDb.prepare("INSERT INTO graph_concepts (concept_id, name, category, definition, status, updated_time) VALUES ('c1', 'Concept X', 'cat', 'desc', 'active', 1000)").run()
+    // Active edge has OLDER updated_time and appears FIRST; archived duplicate must NOT overwrite it.
+    memDb.prepare("INSERT INTO graph_edges (edge_id, from_node_id, to_node_id, relation, status, confidence, updated_time) VALUES ('e-active', 'n1', 'n2', 'links', 'active', 0.9, 1000)").run()
+    memDb.prepare("INSERT INTO graph_edges (edge_id, from_node_id, to_node_id, relation, status, confidence, updated_time) VALUES ('e-archived', 'n1', 'n2', 'links', 'archived', 0.2, 5000)").run()
+    // 1 concept-endpoint skip + 1 truly missing node reference skip.
+    memDb.prepare("INSERT INTO graph_edges (edge_id, from_node_id, to_node_id, relation, status, confidence, updated_time) VALUES ('e-concept', 'n1', 'c1', 'in_concept', 'active', 0.5, 1000)").run()
+    memDb.prepare("INSERT INTO graph_edges (edge_id, from_node_id, to_node_id, relation, status, confidence, updated_time) VALUES ('e-missing', 'n1', 'no-such-node', 'broken', 'active', 0.5, 1000)").run()
+    memDb.close()
+
+    const res = runMigration([
+      '--source-memory',
+      sourceMemoryDir,
+      '--target-db',
+      targetDbPath,
+      '--home',
+      homeDir,
+      '--cordis-patch',
+      cordisPatchPath,
+    ])
+    expect(res.status, res.stderr || res.stdout).toBe(0)
+    expect(res.stdout).not.toContain(liveKey)
+    expect(res.stderr).not.toContain(liveKey)
+    expect(res.stdout).toContain('skipped 2 graph_edges (1 concept-endpoint, 1 missing node references)')
+
+    const cfg = JSON.parse(fs.readFileSync(path.join(homeDir, 'config.json'), 'utf8')) as {
+      distill?: { apiKey?: string; baseUrl?: string; model?: string }
+    }
+    expect(cfg.distill?.apiKey).toBe(liveKey)
+    expect(cfg.distill?.baseUrl).toBe('https://live.example.invalid/v1')
+    expect(cfg.distill?.model).toBe('live-model')
+
+    const db = new DatabaseSync(targetDbPath, { readOnly: true })
+    const edges = db.prepare('SELECT weight, props_json FROM graph_edges').all() as Array<{
+      weight: number
+      props_json: string
+    }>
+    expect(edges).toHaveLength(1)
+    expect(edges[0].weight).toBe(0.9)
+    expect(JSON.parse(edges[0].props_json).status).toBe('active')
+    db.close()
+  })
 })

@@ -10,7 +10,7 @@ import type { RecallStateStore } from './lifecycle/recall-state.js'
 import type { MarkdownStore } from './markdown-store.js'
 import { defaultPolicyForHarness } from './scope.js'
 import { classifyValidity, hybridSearch, type SearchOptionsV3, type SearchResultV3 } from './search.js'
-import type { HarnessPolicy, MemoryFamily, ValidityAxis } from './types.js'
+import type { HarnessPolicy, MemoryFamily, MemoryVisibility, ValidityAxis } from './types.js'
 import type { VectorChannel } from './vector-channel.js'
 
 export const DEFAULT_MAX_RESULTS = 5
@@ -51,6 +51,7 @@ export interface RecallRequest {
   harness?: string
   sessionId?: string
   bankId?: string
+  visibility?: MemoryVisibility
   charId?: string
   partitions?: MemoryPartition[]
   policy?: HarnessPolicy
@@ -209,6 +210,7 @@ export async function runScopedHybridSearch(
   query: string,
   opts: {
     bankId?: string
+    visibility?: MemoryVisibility
     charId?: string
     family?: MemoryFamily
     originHarness?: string
@@ -230,16 +232,21 @@ export async function runScopedHybridSearch(
     includeRpLore: opts.scopePolicy.allowRpLore,
     includeHistorical: opts.includeHistorical,
     family: opts.family,
+    visibility: opts.visibility,
     charId: opts.charId,
     harness: opts.originHarness,
     limit: oversample,
     nowMs: opts.nowMs,
   }
 
-  const shouldMergeGlobal = Boolean(opts.bankId && opts.bankId !== 'global' && opts.includeGlobal !== false)
+  const effectiveBankId = opts.visibility === 'global' ? 'global' : opts.bankId
+  const shouldMergeGlobal =
+    opts.visibility !== 'workspace' &&
+    opts.visibility !== 'global' &&
+    Boolean(effectiveBankId && effectiveBankId !== 'global' && opts.includeGlobal !== false)
   const [primaryHits, globalHits] = shouldMergeGlobal
     ? await Promise.all([
-        searchFn(deps.db, deps.vector ?? null, query, { ...baseSearchOpts, bankId: opts.bankId }),
+        searchFn(deps.db, deps.vector ?? null, query, { ...baseSearchOpts, bankId: effectiveBankId }),
         searchFn(deps.db, deps.vector ?? null, query, { ...baseSearchOpts, bankId: 'global' }),
       ])
     : [
@@ -247,7 +254,7 @@ export async function runScopedHybridSearch(
           deps.db,
           deps.vector ?? null,
           query,
-          opts.bankId ? { ...baseSearchOpts, bankId: opts.bankId } : baseSearchOpts,
+          effectiveBankId ? { ...baseSearchOpts, bankId: effectiveBankId } : baseSearchOpts,
         ),
         [] as SearchResultV3[],
       ]
@@ -314,10 +321,13 @@ function countAllowedPages(
   scopePolicy: ResolvedScopePolicy,
   bankId?: string,
   charId?: string,
+  visibility?: MemoryVisibility,
 ): number {
   if (scopePolicy.partitions.length === 0) return 0
+  const effectiveBankId = visibility === 'global' ? 'global' : bankId
   return db.listPages({
-    ...(bankId ? { bankId } : {}),
+    ...(effectiveBankId ? { bankId: effectiveBankId } : {}),
+    ...(visibility ? { visibility } : {}),
     partitions: scopePolicy.partitions,
     ...(charId ? { charId } : {}),
   }).length
@@ -502,6 +512,7 @@ export class RecallEngine {
         cleanQuery,
         {
           bankId: req.bankId,
+          visibility: req.visibility,
           charId: req.charId,
           family: req.family,
           originHarness: req.originHarness,
@@ -524,7 +535,7 @@ export class RecallEngine {
       })
       const selected = filtered.slice(0, maxResults)
 
-      const pageCount = countAllowedPages(this.db, scopePolicy, req.bankId, req.charId)
+      const pageCount = countAllowedPages(this.db, scopePolicy, req.bankId, req.charId, req.visibility)
       const personaBody = scopePolicy.includePersonaChatReadOnly
         ? readPersonaChatReadOnly(this.markdownStore, scopePolicy.allowRpLore)
         : ''

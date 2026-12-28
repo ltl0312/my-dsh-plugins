@@ -842,4 +842,126 @@ describe('tlmemory v3 DSH adapter', () => {
       await new Promise<void>((resolve) => fakeDaemon.close(() => resolve()))
     }
   })
+
+  it('recovers per request on same-port restart with identical token and across two sequential transient failures', async () => {
+    const homeDir = makeTempDir('tlmem-dsh-sameport-')
+    const token = 'same-port-identical-token-xyz'
+    fs.writeFileSync(path.join(homeDir, 'auth.token'), `${token}\n`, { mode: 0o600 })
+
+    let attempt = 0
+    const srv = http.createServer((req, res) => {
+      req.resume()
+      req.on('end', () => {
+        if (req.url === '/api/health') {
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ ok: true, service: 'tlmemory', version: '3.0.0' }))
+          return
+        }
+        if (req.url === '/api/status') {
+          attempt += 1
+          if (attempt === 1) {
+            // First call simulates stale connection (401 on restarted same-port daemon).
+            res.writeHead(401, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ error: 'stale' }))
+            return
+          }
+          if (attempt === 3) {
+            // Third call simulates a second sequential transient failure on same client/port/token.
+            res.writeHead(401, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ error: 'transient' }))
+            return
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ ok: true, attempt }))
+          return
+        }
+        res.writeHead(404)
+        res.end()
+      })
+    })
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve))
+    const sameUrl = `http://127.0.0.1:${(srv.address() as { port: number }).port}`
+
+    let ensureCalls = 0
+    const host = createFakeDshContext()
+    const dispose = applyDshAdapter(
+      host.ctx,
+      {},
+      {
+        homeDir,
+        ensureDaemonFn: async () => {
+          ensureCalls += 1
+          return { baseUrl: sameUrl, token }
+        },
+      },
+    )
+
+    try {
+      const service = host.provided.get('tlmemory') as TLMemoryService
+      // First sequential failure recovers on identical port + identical token.
+      expect((await service.status())?.attempt).toBe(2)
+      // Second sequential failure also recovers per request.
+      expect((await service.status())?.attempt).toBe(4)
+      expect(ensureCalls).toBeGreaterThanOrEqual(3)
+
+      // Proxy route also retries and recovers on same port + identical token after a transient 401.
+      attempt = 0
+      const proxyRoute = host.findRoute('prefix', '/api/tlmemory/proxy')!
+      const proxyCap = createFakeHttpRes()
+      await proxyRoute.handler(
+        createFakeHttpReq('GET', '/api/tlmemory/proxy/api/status', {
+          host: '127.0.0.1:3000',
+          origin: 'http://127.0.0.1:3000',
+        }),
+        proxyCap.res,
+      )
+      const proxyOut = await proxyCap.done
+      expect(proxyOut.status).toBe(200)
+      expect(JSON.parse(proxyOut.body).attempt).toBe(2)
+
+      // Proxy route also recovers from a socket error on the same port + identical token.
+      let proxyFetchCalls = 0
+      const sockHost = createFakeDshContext()
+      const disposeSock = applyDshAdapter(
+        sockHost.ctx,
+        {},
+        {
+          homeDir,
+          ensureDaemonFn: async () => ({ baseUrl: sameUrl, token }),
+          fetchImpl: async (input, init) => {
+            const url = typeof input === 'string' ? input : input.toString()
+            if (url.endsWith('/api/status')) {
+              proxyFetchCalls += 1
+              if (proxyFetchCalls === 1) throw new Error('ECONNRESET')
+              return new Response(JSON.stringify({ ok: true, recovered: 'same-port-socket' }), {
+                status: 200,
+                headers: { 'content-type': 'application/json' },
+              })
+            }
+            return fetch(input, init)
+          },
+        },
+      )
+      try {
+        const sockRoute = sockHost.findRoute('prefix', '/api/tlmemory/proxy')!
+        const sockCap = createFakeHttpRes()
+        await sockRoute.handler(
+          createFakeHttpReq('GET', '/api/tlmemory/proxy/api/status', {
+            host: '127.0.0.1:3000',
+            origin: 'http://127.0.0.1:3000',
+          }),
+          sockCap.res,
+        )
+        const sockOut = await sockCap.done
+        expect(sockOut.status).toBe(200)
+        expect(JSON.parse(sockOut.body).recovered).toBe('same-port-socket')
+        expect(proxyFetchCalls).toBe(2)
+      } finally {
+        disposeSock()
+      }
+    } finally {
+      dispose()
+      await new Promise<void>((resolve) => srv.close(() => resolve()))
+    }
+  })
 })

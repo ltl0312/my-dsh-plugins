@@ -263,7 +263,7 @@ export function registerDshProxyRoutes(ctx: Context, opts: DshProxyOptions): () 
           opts.invalidateDaemonConn?.(conn.baseUrl)
           const freshConn = await opts.getDaemonConn({ verifyHealth: true }).catch(() => null)
           const freshToken = readToken() ?? freshConn?.token ?? null
-          if (!freshConn || !freshToken || freshConn.baseUrl === conn.baseUrl) {
+          if (!freshConn || !freshToken) {
             throw firstErr
           }
           activeToken = freshToken
@@ -274,7 +274,7 @@ export function registerDshProxyRoutes(ctx: Context, opts: DshProxyOptions): () 
           opts.invalidateDaemonConn?.(conn.baseUrl)
           const freshConn = await opts.getDaemonConn({ verifyHealth: true }).catch(() => null)
           const freshToken = readToken() ?? freshConn?.token ?? null
-          if (freshConn && freshToken && (freshConn.baseUrl !== conn.baseUrl || freshToken !== activeToken)) {
+          if (freshConn && freshToken) {
             activeToken = freshToken
             upstream = await forwardToDaemon(freshConn, activeToken)
           }

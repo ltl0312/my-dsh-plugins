@@ -559,6 +559,52 @@ describe('Codex rollout parser & hooks', () => {
     expect(await handleCodexPrompt({ session_id: 's1', cwd: dir, prompt: 'Run tests' }, deps)).toEqual({})
     expect(recall).toHaveBeenCalledTimes(2)
   })
+
+  it('applies cfg.bankMap identically across Codex SessionStart, UserPromptSubmit, and Stop hooks', async () => {
+    const dir = makeTempDir()
+    const mappedCwd = path.join(dir, 'projects', 'alpha')
+    fs.mkdirSync(mappedCwd, { recursive: true })
+    fs.writeFileSync(
+      path.join(dir, 'config.json'),
+      JSON.stringify({ bankMap: { [mappedCwd]: 'bank:alpha-mapped' } }),
+      'utf8',
+    )
+
+    const recall = vi.fn().mockResolvedValue({ text: '', hits: [], pageCount: 0, timedOut: false })
+    const retain = vi.fn().mockResolvedValue({ status: 'accepted', receiptId: 'r-map' })
+    const deps = {
+      homeDir: dir,
+      ensureDaemonFn: vi.fn().mockResolvedValue({ baseUrl: 'http://127.0.0.1:4890', token: 't' }),
+      clientFactory: () => ({ recall, retain }) as never,
+    }
+
+    await handleCodexSessionStart({ session_id: 's-map', cwd: mappedCwd }, deps)
+    await handleCodexPrompt({ session_id: 's-map', cwd: mappedCwd, prompt: 'Check bank map' }, deps)
+
+    const rolloutPath = path.join(dir, 'map-rollout.jsonl')
+    fs.writeFileSync(
+      rolloutPath,
+      [
+        JSON.stringify({ type: 'session_meta', payload: { id: 's-map', originator: 'codex_cli_rs', cwd: mappedCwd } }),
+        JSON.stringify({ type: 'response_item', payload: { role: 'user', content: [{ type: 'input_text', text: 'Hello' }] } }),
+        JSON.stringify({ type: 'response_item', payload: { role: 'assistant', content: [{ type: 'text', text: 'Hi' }] } }),
+      ].join('\n'),
+      'utf8',
+    )
+    const payloadPath = path.join(dir, 'cx-map-stop.json')
+    fs.writeFileSync(
+      payloadPath,
+      JSON.stringify({ session_id: 's-map', cwd: mappedCwd, transcript_path: rolloutPath }),
+      'utf8',
+    )
+    await runCodexStopWorker(payloadPath, deps)
+
+    expect(recall).toHaveBeenCalledTimes(2)
+    expect((recall.mock.calls[0][0] as { bankId: string }).bankId).toBe('bank:alpha-mapped')
+    expect((recall.mock.calls[1][0] as { bankId: string }).bankId).toBe('bank:alpha-mapped')
+    expect(retain).toHaveBeenCalledTimes(1)
+    expect((retain.mock.calls[0][0] as { bankId: string }).bankId).toBe('bank:alpha-mapped')
+  })
 })
 
 describe('templates & install-agents.mjs (temp $HOME)', () => {

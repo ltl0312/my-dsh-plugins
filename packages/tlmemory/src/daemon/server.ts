@@ -231,7 +231,12 @@ export class DaemonServer {
       options.routeHealth ?? new RouteHealthStore(path.join(this.homeDir, 'route-health.json'))
     this.retireJournal =
       options.retireJournal ?? new RetireJournal(path.join(this.homeDir, 'retire-journal.jsonl'))
-    this.markdownStore = options.markdownStore ?? null
+    this.markdownStore =
+      options.markdownStore !== undefined
+        ? options.markdownStore
+        : options.homeDir
+          ? new MarkdownStore(options.homeDir)
+          : null
     this.recallEngine = new RecallEngine({
       db: this.db,
       vector: this.vectorChannel,
@@ -242,10 +247,9 @@ export class DaemonServer {
       enabled: () => this.config?.enableAutoMerge !== false,
     })
 
-    const cfgExtras = (options.config as (TLMemoryConfigV3 & { importAllowDirs?: unknown }) | undefined)
-      ?.importAllowDirs
+    const cfgAllowDirs = options.config?.importAllowDirs
     const extraAllowDirs = [
-      ...(Array.isArray(cfgExtras) ? cfgExtras.filter((x): x is string => typeof x === 'string') : []),
+      ...(Array.isArray(cfgAllowDirs) ? cfgAllowDirs.filter((x): x is string => typeof x === 'string') : []),
       ...(options.importAllowDirs ?? []),
     ]
     this.importAllowDirs = defaultImportAllowDirs(this.homeDir, extraAllowDirs)
@@ -1060,7 +1064,15 @@ export class DaemonServer {
           this.sendJson(res, 400, { error: 'query is required' })
           return
         }
-        const result = await this.recallEngine.recall({ ...(body as unknown as RecallRequest), query })
+        const visibility =
+          typeof body.visibility === 'string' && VALID_VISIBILITIES.has(body.visibility.trim())
+            ? (body.visibility.trim() as MemoryVisibility)
+            : undefined
+        const result = await this.recallEngine.recall({
+          ...(body as unknown as RecallRequest),
+          query,
+          visibility,
+        })
         if (result.hits.length > 0) {
           this.broadcastHits(
             typeof body.bankId === 'string' ? body.bankId : 'global',
@@ -1079,9 +1091,13 @@ export class DaemonServer {
           this.sendJson(res, 400, { error: 'query is required' })
           return
         }
+        const visibility =
+          typeof body.visibility === 'string' && VALID_VISIBILITIES.has(body.visibility.trim())
+            ? (body.visibility.trim() as MemoryVisibility)
+            : undefined
         const result = await reflect(
           { db: this.db, vector: this.vectorChannel, llm: this.llm },
-          { ...(body as unknown as ReflectRequest), query },
+          { ...(body as unknown as ReflectRequest), query, visibility },
         )
         this.sendJson(res, 200, result)
         return
@@ -1406,7 +1422,7 @@ export class DaemonServer {
         }
         const report = await this.queue.enqueue('consolidate', () =>
           this.consolidator.consolidate({
-            dryRun: body.dryRun === true,
+            dryRun: body.dryRun !== false,
             limit: typeof body.limit === 'number' ? body.limit : undefined,
             bankId: typeof body.bankId === 'string' ? body.bankId : undefined,
             excludeRpLore: body.excludeRpLore !== false,

@@ -11,12 +11,14 @@ import os from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import type { Context } from 'cordis'
+import http from 'node:http'
 import { MemoryDB } from '../src/db.js'
 import { MemoryServer } from '../src/server.js'
 import { MemoryExtractor } from '../src/extractor.js'
 import { TurnTracker } from '../src/turn-tracker.js'
 import { apply, type Config } from '../src/index.js'
-import type { RawReflectionItem, ReflectionResponse, TurnTrackItem } from '../src/types.js'
+import { writeDaemonInfo } from '../src/daemon/client.js'
+import type { RawReflectionItem, ReflectionResponse } from '../src/types.js'
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -292,121 +294,127 @@ describe('M2：干活信号与门控', () => {
     expect(plain.endTurn(2, 'completed')!.hasToolActivity).toBe(false)
   })
 
-  function makeApplyCtx() {
-    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
-    let listener: ((session: unknown, event: { type: string; data: unknown }) => void) | null = null
-    const ctx = {
-      logger,
-      on: (_name: string, fn: typeof listener) => {
-        listener = fn
-        return () => true
-      },
-      tools: { register: () => () => {} },
-      systemPrompt: { section: () => () => {} },
-      llm: {
-        stream: vi.fn().mockReturnValue(
-          (async function* () {
-            yield {
-              type: 'delta',
-              delta: JSON.stringify({
-                reflections: [
-                  {
-                    tree: 'project',
-                    path_segments: ['工程化'],
-                    name: '目录结构结论',
-                    content: '目录结构梳理完成并产出对应结论',
-                    keywords: ['目录'],
-                  },
-                ],
-              }),
-            }
-          })(),
-        ),
-      },
-    }
-    const emit = (event: { type: string; data: unknown }): void => listener?.(null, event)
-    return { ctx: ctx as unknown as Context, logger, emit }
-  }
+  describe('v3 DSH apply() turn-stopping 转发门控', () => {
+    let savedTlmemoryHome: string | undefined
+    let homeDir: string
+    let daemon: http.Server
+    let retainCalls: Array<Record<string, unknown>>
 
-  function buildConfig(): Config {
-    return { dbPath: ':memory:', serverPort: 0 }
-  }
-
-  it('无干活信号且无决策表述的回合：零 LLM 调用', async () => {
-    const { ctx, logger, emit } = makeApplyCtx()
-    const disposer = apply(ctx, buildConfig())
-
-    emit({ type: 'turn/start', data: { turn: 1 } })
-    emit({
-      type: 'user/message',
-      data: { content: [{ type: 'text', text: '帮我看一下目录结构并告诉我里面有什么内容。' }], source: { kind: 'user' } },
+    beforeEach(async () => {
+      savedTlmemoryHome = process.env.TLMEMORY_HOME
+      homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tlm-m2-home-'))
+      process.env.TLMEMORY_HOME = homeDir
+      fs.writeFileSync(path.join(homeDir, 'auth.token'), 'm2-token-abc\n', { mode: 0o600 })
+      retainCalls = []
+      daemon = http.createServer((req, res) => {
+        const chunks: Buffer[] = []
+        req.on('data', (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)))
+        req.on('end', () => {
+          if (req.url === '/api/health') {
+            res.writeHead(200, { 'content-type': 'application/json' })
+            res.end(JSON.stringify({ ok: true, service: 'tlmemory', version: '3.0.0' }))
+            return
+          }
+          if (req.url === '/api/retain') {
+            retainCalls.push(JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>)
+            res.writeHead(200, { 'content-type': 'application/json' })
+            res.end(JSON.stringify({ receiptId: 'r-m2', status: 'accepted' }))
+            return
+          }
+          res.writeHead(404)
+          res.end()
+        })
+      })
+      await new Promise<void>((resolve) => daemon.listen(0, '127.0.0.1', resolve))
+      const port = (daemon.address() as { port: number }).port
+      writeDaemonInfo(homeDir, {
+        pid: process.pid,
+        port,
+        host: '127.0.0.1',
+        baseUrl: `http://127.0.0.1:${port}`,
+        version: '3.0.0',
+        startedAt: Date.now(),
+      })
     })
-    emit({
-      type: 'assistant/message',
-      data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: '我已经读取了目录并整理出结构说明。' }] } },
+
+    afterEach(async () => {
+      await new Promise<void>((resolve) => daemon.close(() => resolve()))
+      if (savedTlmemoryHome === undefined) delete process.env.TLMEMORY_HOME
+      else process.env.TLMEMORY_HOME = savedTlmemoryHome
+      fs.rmSync(homeDir, { recursive: true, force: true })
     })
-    emit({ type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
-    await delay(80)
 
-    expect((ctx as unknown as { llm: { stream: ReturnType<typeof vi.fn> } }).llm.stream).not.toHaveBeenCalled()
-    expect(
-      logger.info.mock.calls.some((c) => c.some((a) => typeof a === 'string' && a.includes('跳过 LLM 提炼'))),
-    ).toBe(true)
-    disposer()
-  })
-
-  it('出现 tool_use 块的回合：正常派发 LLM 提炼', async () => {
-    const { ctx, logger, emit } = makeApplyCtx()
-    const disposer = apply(ctx, buildConfig())
-
-    emit({ type: 'turn/start', data: { turn: 2 } })
-    emit({
-      type: 'user/message',
-      data: { content: [{ type: 'text', text: '帮我看一下目录结构并告诉我里面有什么内容。' }], source: { kind: 'user' } },
-    })
-    emit({
-      type: 'assistant/message',
-      data: {
-        turn: 2,
-        step: 1,
-        message: {
-          content: [
-            { type: 'tool_use', id: 't1', name: 'fs.read', arguments: '{}' },
-            { type: 'text', text: '我已经读取了目录并整理出结构说明。' },
-          ],
+    function makeApplyCtx() {
+      const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
+      const listeners = new Map<string, (...args: unknown[]) => unknown>()
+      const ctx = {
+        logger,
+        on: (name: string, fn: (...args: unknown[]) => unknown) => {
+          listeners.set(name, fn)
+          return () => true
         },
-      },
+        tools: { register: () => () => {} },
+        systemPrompt: { section: () => () => {} },
+        webServer: { register: () => () => {} },
+        llm: { stream: vi.fn() },
+      }
+      const emit = async (name: string, payload: unknown): Promise<void> => {
+        await listeners.get(name)?.(payload, async () => undefined)
+      }
+      return { ctx: ctx as unknown as Context, logger, emit }
+    }
+
+    it('无可用文本消息的回合：零 /api/retain 调用', async () => {
+      const { ctx, emit } = makeApplyCtx()
+      const disposer = apply(ctx, { dbPath: ':memory:', serverPort: 0 } as Config)
+
+      await emit('agent/turn-stopping', { sessionId: 's-empty', turn: 1, messages: [] })
+      await delay(80)
+
+      expect(retainCalls).toHaveLength(0)
+      disposer()
     })
-    emit({ type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } })
-    await delay(120)
 
-    expect((ctx as unknown as { llm: { stream: ReturnType<typeof vi.fn> } }).llm.stream).toHaveBeenCalledOnce()
-    expect(
-      logger.info.mock.calls.some((c) => c.some((a) => typeof a === 'string' && a.includes('静默沉淀入库'))),
-    ).toBe(true)
-    disposer()
-  })
+    it('enableAutoReflection=false 时：零 /api/retain 调用', async () => {
+      const { ctx, emit } = makeApplyCtx()
+      const disposer = apply(ctx, {
+        dbPath: ':memory:',
+        serverPort: 0,
+        enableAutoReflection: false,
+      } as Config)
 
-  it('没有工具调用但含决策表述的回合：同样派发提炼', async () => {
-    const { ctx, logger, emit } = makeApplyCtx()
-    const disposer = apply(ctx, buildConfig())
+      await emit('agent/turn-stopping', {
+        sessionId: 's-disabled',
+        turn: 2,
+        messages: [
+          { role: 'user', content: '帮我看一下目录结构并记住约定。' },
+          { role: 'assistant', content: '好的，已完成梳理。' },
+        ],
+      })
+      await delay(80)
 
-    emit({ type: 'turn/start', data: { turn: 3 } })
-    emit({
-      type: 'user/message',
-      data: {
-        content: [{ type: 'text', text: '这个项目的依赖安装约定就是使用 pnpm 管理所有包。' }],
-        source: { kind: 'user' },
-      },
+      expect(retainCalls).toHaveLength(0)
+      disposer()
     })
-    emit({
-      type: 'assistant/message',
-      data: { turn: 3, step: 1, message: { content: [{ type: 'text', text: '好的，已了解项目的包管理约定并记录。' }] } },
-    })
-    emit({ type: 'turn/end', data: { turn: 3, reason: { kind: 'completed' } } })
-    await delay(120)
 
-    expect((ctx as unknown as { llm: { stream: ReturnType<typeof vi.fn> } }).llm.stream).toHaveBeenCalledOnce()
-    disposer()
+    it('有效完成回合：异步派发 /api/retain 到守护进程', async () => {
+      const { ctx, emit } = makeApplyCtx()
+      const disposer = apply(ctx, { dbPath: ':memory:', serverPort: 0 } as Config)
+
+      await emit('agent/turn-stopping', {
+        sessionId: 's-active',
+        turn: 3,
+        messages: [
+          { role: 'user', content: '这个项目的依赖安装约定就是使用 pnpm 管理所有包。' },
+          { role: 'assistant', content: '好的，已了解项目的包管理约定并记录。' },
+        ],
+      })
+      await delay(120)
+
+      expect(retainCalls).toHaveLength(1)
+      expect(retainCalls[0].sessionId).toBe('s-active')
+      expect(retainCalls[0].turnKey).toBe('s-active:turn-3')
+      disposer()
+    })
   })
 })

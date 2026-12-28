@@ -6,6 +6,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defaultHomeDir, ensureAuthToken, loadConfig } from '../core/config-store.js'
 import { MemoryDB } from '../core/db.js'
+import { MarkdownStore } from '../core/markdown-store.js'
 import { LlmClient } from '../core/pipeline/llm-client.js'
 import {
   probeHealth,
@@ -73,7 +74,10 @@ function readExistingToken(homeDir: string): string | null {
   }
 }
 
-async function runStart(args: ParsedDaemonArgs): Promise<number> {
+export function createDaemonServer(
+  args: ParsedDaemonArgs,
+  onShutdown?: () => void,
+): { server: DaemonServer; db: MemoryDB; dbPath: string; homeDir: string } {
   const homeDir = defaultHomeDir(args.home)
   const cfg = loadConfig({ homeDir })
   const dbPath = args.db ?? cfg.dbPath
@@ -81,13 +85,32 @@ async function runStart(args: ParsedDaemonArgs): Promise<number> {
   const token = ensureAuthToken(homeDir)
 
   const db = new MemoryDB(dbPath)
+  const markdownStore = new MarkdownStore(homeDir)
   const llm =
     cfg.distill.kind === 'openai-compat'
       ? new LlmClient({ db, distillChain: [cfg.distill] })
       : null
 
+  const server = new DaemonServer({
+    db,
+    dbPath,
+    homeDir,
+    port,
+    token,
+    config: cfg,
+    llm,
+    markdownStore,
+    onShutdown,
+  })
+  return { server, db, dbPath, homeDir }
+}
+
+async function runStart(args: ParsedDaemonArgs): Promise<number> {
   let cleanedUp = false
   let server: DaemonServer | null = null
+  let db: MemoryDB | null = null
+  let homeDir = defaultHomeDir(args.home)
+
   const cleanupAndExit = async (code: number): Promise<void> => {
     if (cleanedUp) return
     cleanedUp = true
@@ -98,25 +121,20 @@ async function runStart(args: ParsedDaemonArgs): Promise<number> {
       /* ignore */
     }
     try {
-      db.close()
+      db?.close()
     } catch {
       /* ignore */
     }
     process.exit(code)
   }
 
-  server = new DaemonServer({
-    db,
-    dbPath,
-    homeDir,
-    port,
-    token,
-    config: cfg,
-    llm,
-    onShutdown: () => {
-      void cleanupAndExit(0)
-    },
+  const created = createDaemonServer(args, () => {
+    void cleanupAndExit(0)
   })
+  server = created.server
+  db = created.db
+  homeDir = created.homeDir
+  const dbPath = created.dbPath
 
   const outcome = await server.start()
   if (outcome === 'delegated') {

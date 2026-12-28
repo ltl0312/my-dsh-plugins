@@ -227,6 +227,7 @@ export interface DistillRoute {
   timeoutMs?: number
   maxTokens?: number
   temperature?: number
+  reasoningEffort?: string
 }
 
 /** Per-harness read/write isolation policy. */
@@ -243,6 +244,8 @@ export interface EmbeddingConfigV3 {
   enabled?: boolean
   baseUrl?: string
   model?: string
+  dimensions?: number
+  apiKey?: string
   apiKeyEnv?: string
 }
 
@@ -286,5 +289,6 @@ export interface TLMemoryConfigV3 {
   harnesses: Record<string, TLMemoryConfigLayer>
   banks: Record<string, TLMemoryConfigLayer>
   embedding?: EmbeddingConfigV3
+  importAllowDirs?: string[]
   logLevel: 'silent' | 'error' | 'warn' | 'info' | 'debug'
 }
