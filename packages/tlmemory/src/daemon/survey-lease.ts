@@ -61,7 +61,20 @@ function readLockMtimeMs(lockDir: string, ownerPath: string): number | null {
   }
 }
 
-function tryReclaimStaleLock(lockDir: string): boolean {
+function restoreRenamedLock(stalePath: string, lockDir: string): void {
+  try {
+    fs.renameSync(stalePath, lockDir)
+  } catch {
+    // Another contender already created a fresh lock at lockDir; leave the moved dir untouched
+    // rather than risking deleting an active owner's state.
+  }
+}
+
+function tryReclaimStaleLock(
+  lockDir: string,
+  observedToken: string | null,
+  ttlMs: number,
+): boolean {
   const stalePath = `${lockDir}.stale.${process.pid}.${crypto.randomBytes(4).toString('hex')}`
   try {
     fs.renameSync(lockDir, stalePath)
@@ -70,6 +83,20 @@ function tryReclaimStaleLock(lockDir: string): boolean {
     // Another contender already reclaimed or removed it.
     return code === 'ENOENT'
   }
+
+  // Re-verify ownership token and heartbeat freshness on the isolated renamed directory before
+  // deleting it, closing the most common reclaim races when an owner renews or turns over.
+  const staleOwnerPath = path.join(stalePath, OWNER_FILE)
+  const currentOwner = readOwnerRecord(staleOwnerPath)
+  const currentMtimeMs = readLockMtimeMs(stalePath, staleOwnerPath)
+  const tokenChanged =
+    observedToken !== null && currentOwner !== null && currentOwner.token !== observedToken
+  const refreshed = currentMtimeMs !== null && Date.now() - currentMtimeMs <= ttlMs
+  if (tokenChanged || refreshed) {
+    restoreRenamedLock(stalePath, lockDir)
+    return false
+  }
+
   try {
     fs.rmSync(stalePath, { recursive: true, force: true })
   } catch {
@@ -82,6 +109,12 @@ function tryReclaimStaleLock(lockDir: string): boolean {
  * Attempts to acquire a directory-based lease lock (`mkdir` + `owner.json` heartbeat).
  * Reclaims locks whose heartbeat mtime is strictly older than `ttlMs`.
  * Returns `null` when a fresh lease is already held by another caller.
+ *
+ * Residual race caveat: POSIX and Windows filesystems do not provide an atomic
+ * compare-and-swap on directory mtime/contents + rename. A narrow TOCTOU window remains if a
+ * process is preempted between reading `owner.json` / mtime and calling `renameSync`. Treat
+ * this lease as best-effort single-flight coordination (paired with idempotent health probes
+ * on startup), not a linearizable distributed mutex.
  */
 export function acquireLease(lockDir: string, ttlMs = 10_000): LeaseHandle | null {
   const resolvedLockDir = path.resolve(lockDir)
@@ -139,8 +172,21 @@ export function acquireLease(lockDir: string, ttlMs = 10_000): LeaseHandle | nul
           if (released) return
           released = true
           if (!ownsLock()) return
+          const releaseTmp = `${resolvedLockDir}.release.${process.pid}.${crypto.randomBytes(4).toString('hex')}`
           try {
-            fs.rmSync(resolvedLockDir, { recursive: true, force: true })
+            fs.renameSync(resolvedLockDir, releaseTmp)
+          } catch {
+            return
+          }
+          // Re-verify owner token after isolating the directory so a lock replaced in the narrow
+          // window between ownsLock() and renameSync() is restored instead of deleted.
+          const movedOwner = readOwnerRecord(path.join(releaseTmp, OWNER_FILE))
+          if (movedOwner?.token !== token) {
+            restoreRenamedLock(releaseTmp, resolvedLockDir)
+            return
+          }
+          try {
+            fs.rmSync(releaseTmp, { recursive: true, force: true })
           } catch {
             /* ignore */
           }
@@ -150,13 +196,14 @@ export function acquireLease(lockDir: string, ttlMs = 10_000): LeaseHandle | nul
       if ((err as NodeJS.ErrnoException | null)?.code !== 'EEXIST') {
         return null
       }
+      const observedOwner = readOwnerRecord(ownerPath)
       const mtimeMs = readLockMtimeMs(resolvedLockDir, ownerPath)
       if (mtimeMs === null) {
         // Disappeared concurrently; retry immediately.
         continue
       }
       if (Date.now() - mtimeMs > safeTtlMs) {
-        if (tryReclaimStaleLock(resolvedLockDir)) {
+        if (tryReclaimStaleLock(resolvedLockDir, observedOwner?.token ?? null, safeTtlMs)) {
           continue
         }
       }

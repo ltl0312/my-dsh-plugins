@@ -3,7 +3,7 @@ import http from 'node:http'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import WebSocket from 'ws'
 import {
   assertImportPathAllowed,
@@ -46,6 +46,7 @@ async function createRunningDaemon(opts: {
   token?: string
   allowDirs?: string[]
   useFileDb?: boolean
+  distPath?: string
 } = {}): Promise<{
   server: DaemonServer
   db: MemoryDB
@@ -72,6 +73,7 @@ async function createRunningDaemon(opts: {
     token,
     recallState,
     importAllowDirs: opts.allowDirs,
+    distPath: opts.distPath,
     logLevel: 'silent',
   })
   activeServers.push(server)
@@ -660,5 +662,174 @@ setTimeout(() => {
     expect(raw.ok).toBe(false)
     expect(raw.data).toBeNull()
     expect(raw.error).not.toContain('unused-token')
+  })
+})
+
+describe('review fix regressions', () => {
+  it('returns 400 invalid JSON body for malformed JSON on mutating routes', async () => {
+    const { baseUrl, token } = await createRunningDaemon()
+    const headers = {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    }
+
+    const rConsolidate = await rawHttpRequest(`${baseUrl}/api/consolidate`, {
+      method: 'POST',
+      headers,
+      body: '{bad json',
+    })
+    expect(rConsolidate.status).toBe(400)
+    expect(JSON.parse(rConsolidate.body)).toEqual({ ok: false, error: 'invalid JSON body' })
+
+    const rArray = await rawHttpRequest(`${baseUrl}/api/nodes`, {
+      method: 'POST',
+      headers,
+      body: '[1,2,3]',
+    })
+    expect(rArray.status).toBe(400)
+    expect(JSON.parse(rArray.body)).toEqual({ ok: false, error: 'invalid JSON body' })
+  })
+
+  it('persists v3 fields on POST /api/nodes even when extKey is omitted', async () => {
+    const { baseUrl, token } = await createRunningDaemon()
+    const headers = {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    }
+
+    const rCreate = await rawHttpRequest(`${baseUrl}/api/nodes`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        bankId: 'proj-alpha',
+        scope: 'work',
+        path: 'rules',
+        title: 'Strict Rule: pnpm',
+        content: 'Use pnpm only',
+        status: 'pending',
+        pinned: true,
+        memType: 'project_rule',
+        harness: 'codex',
+        factKind: 'world',
+        tags: ['pnpm', 'policy'],
+        sessionId: 'sess-codex-1',
+        metadata: { ticket: 'TLM-7' },
+      }),
+    })
+    expect(rCreate.status).toBe(201)
+    const created = (JSON.parse(rCreate.body) as { data: Record<string, unknown> }).data
+    expect(created.name).toBe('Strict Rule: pnpm')
+    expect(created.status).toBe('pending')
+    expect(created.is_pinned).toBe(1)
+    expect(created.mem_type).toBe('project_rule')
+    expect(created.origin_harness).toBe('codex')
+    expect(created.fact_kind).toBe('world')
+    expect(created.origin_session).toBe('sess-codex-1')
+    expect(created.scope).toBe('work')
+    expect(created.metadata).toEqual({ ticket: 'TLM-7' })
+
+    const rRead = await rawHttpRequest(`${baseUrl}/api/nodes?bankId=proj-alpha&status=pending`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+    expect(rRead.status).toBe(200)
+    const rows = (JSON.parse(rRead.body) as { data: Array<Record<string, unknown>> }).data
+    const match = rows.find((n) => n.id === created.id)
+    expect(match).toBeDefined()
+    expect(match!.status).toBe('pending')
+    expect(match!.is_pinned).toBe(1)
+    expect(match!.mem_type).toBe('project_rule')
+    expect(match!.origin_harness).toBe('codex')
+    expect(match!.tags).toContain('pnpm')
+  })
+
+  it('rolls back POST /api/import atomically when an error occurs mid-import and commits valid batches', async () => {
+    const { baseUrl, homeDir, db, token } = await createRunningDaemon()
+    const headers = {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    }
+    const importFile = path.join(homeDir, 'atomic-batch.jsonl')
+    fs.writeFileSync(
+      importFile,
+      [
+        JSON.stringify({ title: 'Batch One', content: 'First fact', bankId: 'atomic-bank', path: 'a' }),
+        JSON.stringify({ title: 'Batch Two', content: 'Second fact', bankId: 'atomic-bank', path: 'b' }),
+      ].join('\n') + '\n',
+      'utf8',
+    )
+
+    const origUpsert = db.upsertByExtKey.bind(db)
+    let calls = 0
+    const spy = vi.spyOn(db, 'upsertByExtKey').mockImplementation((input) => {
+      calls += 1
+      if (calls === 2) throw new Error('simulated mid-import failure')
+      return origUpsert(input)
+    })
+
+    const rFail = await rawHttpRequest(`${baseUrl}/api/import`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ filePath: importFile }),
+    })
+    spy.mockRestore()
+
+    expect(rFail.status).toBe(500)
+    const failBody = JSON.parse(rFail.body) as { ok: boolean; imported: number }
+    expect(failBody.ok).toBe(false)
+    expect(failBody.imported).toBe(0)
+    expect(db.listNodesFiltered({ bankId: 'atomic-bank', leavesOnly: true })).toHaveLength(0)
+
+    const rOk = await rawHttpRequest(`${baseUrl}/api/import`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ filePath: importFile }),
+    })
+    expect(rOk.status).toBe(200)
+    expect((JSON.parse(rOk.body) as { imported: number }).imported).toBe(2)
+    expect(db.listNodesFiltered({ bankId: 'atomic-bank', leavesOnly: true })).toHaveLength(2)
+  })
+
+  it('serves static files with case-insensitive drive prefix matching on Windows', async () => {
+    const distDir = makeTempDir('tlmemory-dist-case-')
+    fs.writeFileSync(path.join(distDir, 'index.html'), '<h1>ok</h1>', 'utf8')
+    const flippedDist =
+      process.platform === 'win32' && /^[A-Za-z]:/.test(distDir)
+        ? (distDir[0] === distDir[0].toUpperCase() ? distDir[0].toLowerCase() : distDir[0].toUpperCase()) +
+          distDir.slice(1)
+        : distDir
+
+    const { baseUrl, token } = await createRunningDaemon({ distPath: flippedDist })
+    const rOk = await rawHttpRequest(`${baseUrl}/`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+    expect(rOk.status).toBe(200)
+    expect(rOk.body).toBe('<h1>ok</h1>')
+
+    const rTraverse = await rawHttpRequest(`${baseUrl}/../secret.txt`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+    expect([403, 200]).toContain(rTraverse.status)
+    // Verify URL normalization or raw traversal never escapes distDir
+    if (rTraverse.status === 200) {
+      expect(rTraverse.body).toBe('<h1>ok</h1>')
+    }
+  })
+
+  it('does not delete a replaced lock when stale handle releases', () => {
+    const dir = makeTempDir('tlmemory-lease-race-')
+    const lockDir = path.join(dir, 'start.lock')
+    const ownerFile = path.join(lockDir, 'owner.json')
+
+    const handle = acquireLease(lockDir, 5_000)
+    expect(handle).not.toBeNull()
+
+    // Simulate another contender having replaced owner.json
+    const current = JSON.parse(fs.readFileSync(ownerFile, 'utf8')) as { token: string }
+    fs.writeFileSync(ownerFile, JSON.stringify({ ...current, token: 'different-owner-token' }), 'utf8')
+
+    handle!.release()
+    expect(fs.existsSync(lockDir)).toBe(true)
+    const after = JSON.parse(fs.readFileSync(ownerFile, 'utf8')) as { token: string }
+    expect(after.token).toBe('different-owner-token')
   })
 })

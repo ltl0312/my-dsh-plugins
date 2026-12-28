@@ -44,6 +44,7 @@ import {
   escapeCsvCell,
   ImportPathError,
   isAllowedOrigin,
+  isWithinDir,
   validateHostOrigin,
   verifyBearerToken,
 } from './auth.js'
@@ -462,47 +463,67 @@ export class DaemonServer {
     req: http.IncomingMessage,
     res: http.ServerResponse,
   ): Promise<Record<string, unknown> | null> {
-    const { body, tooLarge } = await new Promise<{ body: Record<string, unknown>; tooLarge: boolean }>(
-      (resolve) => {
-        let raw = ''
-        let bytes = 0
-        let overflow = false
-        let settled = false
-        const finish = (large: boolean, parsed: Record<string, unknown> = {}): void => {
-          if (settled) return
-          settled = true
-          resolve({ body: parsed, tooLarge: large })
+    const { body, tooLarge, invalidJson } = await new Promise<{
+      body: Record<string, unknown>
+      tooLarge: boolean
+      invalidJson: boolean
+    }>((resolve) => {
+      let raw = ''
+      let bytes = 0
+      let overflow = false
+      let settled = false
+      const finish = (
+        large: boolean,
+        parsed: Record<string, unknown> = {},
+        badJson = false,
+      ): void => {
+        if (settled) return
+        settled = true
+        resolve({ body: parsed, tooLarge: large, invalidJson: badJson })
+      }
+      req.on('data', (chunk: Buffer) => {
+        if (overflow) return
+        bytes += chunk.length
+        if (bytes > MAX_BODY_BYTES) {
+          overflow = true
+          raw = ''
+          finish(true)
+          return
         }
-        req.on('data', (chunk: Buffer) => {
-          if (overflow) return
-          bytes += chunk.length
-          if (bytes > MAX_BODY_BYTES) {
-            overflow = true
-            raw = ''
-            finish(true)
+        raw += chunk.toString('utf8')
+      })
+      req.on('end', () => {
+        if (overflow) {
+          finish(true)
+          return
+        }
+        if (raw.trim() === '') {
+          finish(false, {})
+          return
+        }
+        try {
+          const parsed = JSON.parse(raw)
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            finish(false, {}, true)
             return
           }
-          raw += chunk.toString('utf8')
-        })
-        req.on('end', () => {
-          if (overflow || raw.trim() === '') {
-            finish(overflow)
-            return
-          }
-          try {
-            const parsed = JSON.parse(raw)
-            finish(false, parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {})
-          } catch {
-            finish(false)
-          }
-        })
-        req.on('error', () => finish(false))
-      },
-    )
-    if (!tooLarge) return body
-    req.resume()
-    this.sendJson(res, 413, { error: `Request body exceeds ${MAX_BODY_BYTES} byte limit` })
-    return null
+          finish(false, parsed as Record<string, unknown>)
+        } catch {
+          finish(false, {}, true)
+        }
+      })
+      req.on('error', () => finish(false, {}, true))
+    })
+    if (tooLarge) {
+      req.resume()
+      this.sendJson(res, 413, { error: `Request body exceeds ${MAX_BODY_BYTES} byte limit` })
+      return null
+    }
+    if (invalidJson) {
+      this.sendJson(res, 400, { ok: false, error: 'invalid JSON body' })
+      return null
+    }
+    return body
   }
 
   private buildNodeFilter(params: URLSearchParams): ListNodesFilter {
@@ -561,7 +582,7 @@ export class DaemonServer {
     return [header, ...lines].join('\r\n') + '\r\n'
   }
 
-  private handleImportJsonl(body: Record<string, unknown>, res: http.ServerResponse): void {
+  private async handleImportJsonl(body: Record<string, unknown>, res: http.ServerResponse): Promise<void> {
     const rawPath = typeof body.filePath === 'string' ? body.filePath : ''
     let allowedPath: string
     try {
@@ -608,10 +629,9 @@ export class DaemonServer {
     const defaultCharId = typeof body.charId === 'string' ? body.charId : undefined
 
     const lines = rawText.split(/\r?\n/)
-    let imported = 0
     let skipped = 0
     const errors: Array<{ line: number; error: string }> = []
-    const touchedBanks = new Set<string>()
+    const inputs: UpsertByExtKeyInput[] = []
 
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i].trim()
@@ -670,7 +690,7 @@ export class DaemonServer {
           ? (obj.status as MemoryStatusV3)
           : 'confirmed'
 
-      const input: UpsertByExtKeyInput = {
+      inputs.push({
         extKey,
         treeType: bankId,
         bankId,
@@ -693,10 +713,30 @@ export class DaemonServer {
           obj.metadata && typeof obj.metadata === 'object' && !Array.isArray(obj.metadata)
             ? (obj.metadata as Record<string, unknown>)
             : null,
-      }
-      this.db.upsertByExtKey(input)
-      imported += 1
-      touchedBanks.add(bankId)
+      })
+    }
+
+    let imported = 0
+    const touchedBanks = new Set<string>()
+    try {
+      await this.queue.enqueue('import', () =>
+        this.db.transaction(() => {
+          for (const input of inputs) {
+            this.db.upsertByExtKey(input)
+            imported += 1
+            if (input.bankId) touchedBanks.add(input.bankId)
+          }
+        }),
+      )
+    } catch (err) {
+      this.sendJson(res, 500, {
+        ok: false,
+        error: `Import failed and was rolled back: ${(err as Error).message}`,
+        imported: 0,
+        skipped,
+        errors,
+      })
+      return
     }
 
     for (const bankId of touchedBanks) this.notifyTreeChanged(bankId)
@@ -858,67 +898,83 @@ export class DaemonServer {
           this.sendJson(res, 400, { error: 'title and content are required' })
           return
         }
-        const treeType =
+        const rawScope = typeof body.scope === 'string' ? body.scope.trim() : ''
+        const explicitBank =
           (typeof body.bankId === 'string' && body.bankId.trim()) ||
           (typeof body.project === 'string' && body.project.trim()) ||
-          (typeof body.scope === 'string' && body.scope.trim()) ||
-          'global'
+          ''
+        const treeType = explicitBank || (rawScope && !VALID_PARTITIONS.has(rawScope) ? rawScope : 'global')
         const pathInput =
           typeof body.path === 'string' || Array.isArray(body.path) ? (body.path as string | string[]) : 'manual'
         const keywords = parseKeywords(body.keywords)
+
+        const v3Patch = {
+          visibility:
+            typeof body.visibility === 'string' && VALID_VISIBILITIES.has(body.visibility)
+              ? (body.visibility as MemoryVisibility)
+              : undefined,
+          family:
+            typeof body.family === 'string' && VALID_FAMILIES.has(body.family)
+              ? (body.family as MemoryFamily)
+              : undefined,
+          scope: VALID_PARTITIONS.has(rawScope) ? (rawScope as MemoryPartition) : undefined,
+          charId: typeof body.charId === 'string' ? body.charId : undefined,
+          memType: typeof body.memType === 'string' ? body.memType : undefined,
+          factKind:
+            typeof body.factKind === 'string' && VALID_FACT_KINDS.has(body.factKind)
+              ? (body.factKind as FactKind)
+              : undefined,
+          tags: body.tags !== undefined ? parseKeywords(body.tags) : undefined,
+          pinned: typeof body.pinned === 'boolean' ? body.pinned : undefined,
+          source: typeof body.source === 'string' ? body.source : undefined,
+          status:
+            typeof body.status === 'string' && VALID_STATUSES.has(body.status)
+              ? (body.status as MemoryStatusV3)
+              : undefined,
+          harness: typeof body.harness === 'string' ? body.harness : undefined,
+          sessionId: typeof body.sessionId === 'string' ? body.sessionId : undefined,
+          metadata:
+            body.metadata === null
+              ? null
+              : body.metadata && typeof body.metadata === 'object' && !Array.isArray(body.metadata)
+                ? (body.metadata as Record<string, unknown>)
+                : undefined,
+        }
 
         try {
           let created
           if (typeof body.extKey === 'string' && body.extKey.trim()) {
             const scope =
-              typeof body.scope === 'string' && VALID_PARTITIONS.has(body.scope)
-                ? (body.scope as MemoryPartition)
-                : treeType === 'global'
-                  ? 'core'
-                  : 'work'
+              v3Patch.scope ?? (treeType === 'global' ? 'core' : 'work')
             created = this.db.upsertByExtKey({
               extKey: body.extKey.trim(),
               treeType,
               bankId: treeType,
-              visibility:
-                typeof body.visibility === 'string' && VALID_VISIBILITIES.has(body.visibility)
-                  ? (body.visibility as MemoryVisibility)
-                  : treeType === 'global'
-                    ? 'global'
-                    : 'workspace',
-              family:
-                typeof body.family === 'string' && VALID_FAMILIES.has(body.family)
-                  ? (body.family as MemoryFamily)
-                  : scope === 'work'
-                    ? 'work'
-                    : 'chat',
+              visibility: v3Patch.visibility ?? (treeType === 'global' ? 'global' : 'workspace'),
+              family: v3Patch.family ?? (scope === 'work' ? 'work' : 'chat'),
               scope,
-              charId: typeof body.charId === 'string' ? body.charId : undefined,
-              memType: typeof body.memType === 'string' ? body.memType : undefined,
-              factKind:
-                typeof body.factKind === 'string' && VALID_FACT_KINDS.has(body.factKind)
-                  ? (body.factKind as FactKind)
-                  : undefined,
+              charId: v3Patch.charId,
+              memType: v3Patch.memType,
+              factKind: v3Patch.factKind,
               path: pathInput,
               name: title,
               content,
               keywords,
-              tags: parseKeywords(body.tags),
-              pinned: body.pinned === true,
-              source: typeof body.source === 'string' ? body.source : 'manual',
-              status:
-                typeof body.status === 'string' && VALID_STATUSES.has(body.status)
-                  ? (body.status as MemoryStatusV3)
-                  : 'confirmed',
-              harness: typeof body.harness === 'string' ? body.harness : undefined,
-              sessionId: typeof body.sessionId === 'string' ? body.sessionId : undefined,
-              metadata:
-                body.metadata && typeof body.metadata === 'object' && !Array.isArray(body.metadata)
-                  ? (body.metadata as Record<string, unknown>)
-                  : null,
+              tags: v3Patch.tags ?? [],
+              pinned: v3Patch.pinned === true,
+              source: v3Patch.source ?? 'manual',
+              status: v3Patch.status ?? 'confirmed',
+              harness: v3Patch.harness,
+              sessionId: v3Patch.sessionId,
+              metadata: v3Patch.metadata ?? null,
             })
           } else {
-            created = this.db.createLeaf(treeType, pathInput, title, content, keywords)
+            created = this.db.transaction(() => {
+              const leaf = this.db.createLeaf(treeType, pathInput, title, content, keywords)
+              const hasV3Fields = Object.values(v3Patch).some((v) => v !== undefined)
+              if (!hasV3Fields) return leaf
+              return this.db.applyNodeV3Fields(leaf.id, v3Patch) ?? leaf
+            })
           }
           this.notifyTreeChanged(created.tree_type)
           this.sendJson(res, 201, { data: created })
@@ -1103,7 +1159,7 @@ export class DaemonServer {
       if (method === 'POST' && pathname === '/api/import') {
         const body = await this.readBodyOr413(req, res)
         if (body === null) return
-        this.handleImportJsonl(body, res)
+        await this.handleImportJsonl(body, res)
         return
       }
 
@@ -1399,7 +1455,7 @@ export class DaemonServer {
   private serveStatic(res: http.ServerResponse, pathname: string): void {
     const distPath = this.distPath
     let safePath = path.normalize(path.join(distPath, pathname === '/' ? 'index.html' : pathname))
-    if (!safePath.startsWith(distPath + path.sep)) {
+    if (!isWithinDir(safePath, distPath)) {
       res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' })
       res.end('Forbidden')
       return
@@ -1415,7 +1471,7 @@ export class DaemonServer {
     try {
       const realDist = fs.realpathSync(distPath)
       const realFile = fs.realpathSync(safePath)
-      if (!realFile.startsWith(realDist + path.sep)) {
+      if (!isWithinDir(realFile, realDist) || !fs.statSync(realFile).isFile()) {
         res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' })
         res.end('Forbidden')
         return

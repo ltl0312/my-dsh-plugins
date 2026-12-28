@@ -751,6 +751,103 @@ export class MemoryDB {
     return this.db.transaction(fn)()
   }
 
+  public transaction<T>(fn: () => T): T {
+    return this.withTransaction(fn)
+  }
+
+  /**
+   * Updates optional v3 metadata columns on an existing node without altering its manual name/path.
+   * Returns the updated node, or `null` when `id` does not exist.
+   */
+  public applyNodeV3Fields(
+    id: string | number,
+    patch: {
+      visibility?: MemoryVisibility
+      family?: MemoryFamily
+      scope?: MemoryPartition
+      charId?: string
+      memType?: string
+      factKind?: FactKind
+      tags?: string[] | string
+      pinned?: boolean
+      source?: string
+      status?: MemoryStatusV3
+      harness?: string
+      sessionId?: string
+      metadata?: Record<string, unknown> | null
+    },
+  ): StoredMemoryNode | null {
+    const numericId = Number(id)
+    if (!Number.isInteger(numericId) || numericId <= 0) return null
+    return this.withTransaction(() => {
+      const sets: string[] = []
+      const params: unknown[] = []
+      if (patch.visibility !== undefined) {
+        sets.push('visibility = ?')
+        params.push(patch.visibility)
+      }
+      if (patch.family !== undefined) {
+        sets.push('family = ?')
+        params.push(patch.family)
+      }
+      if (patch.scope !== undefined && isPartition(patch.scope)) {
+        sets.push('scope = ?')
+        params.push(patch.scope)
+      }
+      if (patch.charId !== undefined) {
+        sets.push('char_id = ?')
+        params.push(normalizeCharId(patch.charId))
+      }
+      if (patch.memType !== undefined) {
+        sets.push('mem_type = ?')
+        params.push(String(patch.memType).trim() || null)
+      }
+      if (patch.factKind !== undefined) {
+        sets.push('fact_kind = ?')
+        params.push(patch.factKind)
+      }
+      if (patch.tags !== undefined) {
+        sets.push('tags = ?')
+        params.push(this.normalizeTags(patch.tags, ''))
+      }
+      if (patch.pinned !== undefined) {
+        sets.push('is_pinned = ?')
+        params.push(patch.pinned ? 1 : 0)
+      }
+      if (patch.source !== undefined) {
+        const src = String(patch.source).trim()
+        if (src) {
+          sets.push('source = ?')
+          params.push(src)
+        }
+      }
+      if (patch.status !== undefined) {
+        sets.push('status = ?')
+        params.push(patch.status)
+      }
+      if (patch.harness !== undefined) {
+        sets.push('harness = ?')
+        params.push(String(patch.harness).trim() || null)
+      }
+      if (patch.sessionId !== undefined) {
+        sets.push('session_id = ?')
+        params.push(String(patch.sessionId).trim() || null)
+      }
+      if (patch.metadata !== undefined) {
+        sets.push('metadata_json = ?')
+        params.push(patch.metadata === null ? null : JSON.stringify(patch.metadata))
+      }
+      if (sets.length > 0) {
+        sets.push('updated_at = ?')
+        params.push(Date.now())
+        params.push(numericId)
+        this.db.prepare(`UPDATE nodes SET ${sets.join(', ')} WHERE id = ?`).run(...params)
+      }
+      const row = this.db.prepare('SELECT * FROM nodes WHERE id = ?').get(numericId)
+      return row ? this.rowToNode(row) : null
+    })
+  }
+
   public contentHashOf(text: string): string {
     return normalizedContentHash(text)
   }

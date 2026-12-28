@@ -156,7 +156,7 @@ function normalizeForPrefixCompare(p: string): string {
   return process.platform === 'win32' ? normalized.toLowerCase() : normalized
 }
 
-function isWithinDir(targetPath: string, allowedDir: string): boolean {
+export function isWithinDir(targetPath: string, allowedDir: string): boolean {
   const normTarget = normalizeForPrefixCompare(targetPath)
   const normDir = normalizeForPrefixCompare(allowedDir)
   if (normTarget === normDir) return true
