@@ -9,7 +9,7 @@ import { quantizeVector } from '../vector-score.js'
 import type { MemoryDB } from './db.js'
 import { isGraphEligibleNode, projectRecordToGraph } from './graph.js'
 import { ensureFtsTokenizerCurrent, getTokenizer, rebuildFtsIndex, type Tokenizer } from './tokenizer.js'
-import type { VectorChannel } from './vector-channel.js'
+import { normalizeIfOverUnit, type VectorChannel } from './vector-channel.js'
 import { notifyVectorIndexRebuilt, type EmbeddingProvider } from './vector-provider.js'
 
 const DEFAULT_BATCH_SIZE = 64
@@ -121,7 +121,7 @@ export async function rebuildVectorIndexV3(
   }
 
   const pruned = db.vectors.prune()
-  const droppedModels = db.vectors.dropOtherModels(modelId)
+  let droppedModels = 0
 
   let dim = options.dim ?? provider.dim
   let embedded = 0
@@ -167,11 +167,16 @@ export async function rebuildVectorIndexV3(
     const rows: VectorRowInput[] = slice.map((item, idx) => ({
       nodeId: item.source.id,
       treeType: item.source.tree_type,
-      vec: quantizeVector(vectors[idx]),
+      vec: quantizeVector(normalizeIfOverUnit(vectors[idx])),
       contentHash: item.hash,
     }))
     embedded += db.vectors.write(modelId, dim, rows)
     options.onProgress?.({ done: Math.min(start + slice.length, pending.length), total: pending.length })
+  }
+
+  // Defer dropping previous model vectors until the new index succeeds cleanly with verified dimensions.
+  if (failedBatches === 0 && (embedded > 0 || existing.size > 0)) {
+    droppedModels = db.vectors.dropOtherModels(modelId)
   }
 
   if (dim > 0 && failedBatches === 0) {

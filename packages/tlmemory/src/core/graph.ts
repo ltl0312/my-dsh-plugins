@@ -8,7 +8,7 @@ import { derivePartition } from '../partition.js'
 import type { SqlDatabase } from '../sqlite.js'
 import type { MemoryDB } from './db.js'
 import { tokenizeToArray } from './tokenizer.js'
-import type { MemoryFamily, MemoryNodeV3 } from './types.js'
+import type { MemoryFamily, MemoryNodeV3, MemoryVisibility } from './types.js'
 
 const MAX_ENTITIES_PER_RECORD = 24
 const MAX_CONCEPTS_PER_RECORD = 16
@@ -34,6 +34,9 @@ export interface GraphSearchOptions {
   includeRpLore?: boolean
   includeHistorical?: boolean
   family?: MemoryFamily
+  visibility?: MemoryVisibility
+  harness?: string
+  charId?: string
   limit?: number
 }
 
@@ -177,8 +180,31 @@ function extractL1Terms(node: MemoryNodeV3): {
   }
 }
 
+function computeEdgeWeight(ownerCount: number): number {
+  return 1.0 + Math.max(0, ownerCount - 1) * 0.1
+}
+
 function removeNodeProjection(raw: SqlDatabase, nodeIdNum: number, nodeIdStr: string): void {
-  raw.prepare('DELETE FROM graph_edges WHERE source_node_id = ?').run(nodeIdNum)
+  const now = Date.now()
+  const edges = raw.prepare('SELECT id, source_node_id, props_json FROM graph_edges').all()
+  const deleteEdge = raw.prepare('DELETE FROM graph_edges WHERE id = ?')
+  const updateEdge = raw.prepare(
+    'UPDATE graph_edges SET source_node_id = ?, weight = ?, props_json = ?, updated_at = ? WHERE id = ?',
+  )
+  for (const row of edges) {
+    const parsedIds = parseSourceNodeIds(row.props_json)
+    const fallbackOwner = row.source_node_id != null ? String(row.source_node_id) : null
+    const ids = parsedIds.length > 0 ? parsedIds : fallbackOwner ? [fallbackOwner] : []
+    if (!ids.includes(nodeIdStr) && fallbackOwner !== nodeIdStr) continue
+    const next = ids.filter((id) => id !== nodeIdStr)
+    if (next.length === 0) {
+      deleteEdge.run(String(row.id))
+    } else {
+      const nextOwnerNum = Number(next[0])
+      const nextOwner = Number.isInteger(nextOwnerNum) && nextOwnerNum > 0 ? nextOwnerNum : null
+      updateEdge.run(nextOwner, computeEdgeWeight(next.length), JSON.stringify({ sourceNodeIds: next }), now, String(row.id))
+    }
+  }
   raw.prepare('DELETE FROM graph_projected_records WHERE node_id = ?').run(nodeIdNum)
 
   const concepts = raw.prepare('SELECT id, node_ids_json FROM graph_concepts').all()
@@ -202,17 +228,25 @@ function removeNodeProjection(raw: SqlDatabase, nodeIdNum: number, nodeIdStr: st
 
 /**
  * Deterministically projects a single L1 memory node into the derived knowledge graph.
- * Strictly skips `rp` and `lore` records. Idempotent on unchanged content.
+ * Strictly skips `rp` and `lore` records and cleans up any stale projection if a node transitions there.
+ * Idempotent on unchanged content.
  */
 export function projectRecordToGraph(db: MemoryDB, node: MemoryNodeV3): void {
   const scope = effectiveScope(node)
-  // Hard isolation invariant: rp and lore records never enter the derived graph.
-  if (EXCLUDED_SCOPES.has(scope)) return
-
   const nodeIdNum = Number(node.id)
-  if (!Number.isInteger(nodeIdNum) || nodeIdNum <= 0) return
+  const hasValidId = Number.isInteger(nodeIdNum) && nodeIdNum > 0
   const nodeIdStr = String(nodeIdNum)
   const raw = resolveRawDb(db)
+
+  // Hard isolation invariant: rp and lore records never remain in the derived graph.
+  if (EXCLUDED_SCOPES.has(scope)) {
+    if (hasValidId) {
+      raw.transaction(() => removeNodeProjection(raw, nodeIdNum, nodeIdStr))()
+    }
+    return
+  }
+
+  if (!hasValidId) return
 
   if (HISTORICAL_STATUSES.has(String(node.status ?? ''))) {
     raw.transaction(() => removeNodeProjection(raw, nodeIdNum, nodeIdStr))()
@@ -275,20 +309,50 @@ export function projectRecordToGraph(db: MemoryDB, node: MemoryNodeV3): void {
     }
 
     const edgeEntities = entityIds.slice(0, MAX_EDGE_ENTITIES)
-    const upsertEdge = raw.prepare(
+    const getEdge = raw.prepare(
+      'SELECT id, source_node_id, props_json FROM graph_edges WHERE bank_id = ? AND src_id = ? AND dst_id = ? AND relation = ?',
+    )
+    const insertEdge = raw.prepare(
       `INSERT INTO graph_edges (id, bank_id, src_id, dst_id, relation, weight, source_node_id, props_json, created_at, updated_at)
-       VALUES (?, ?, ?, ?, 'co_occurs', 1.0, ?, NULL, ?, ?)
-       ON CONFLICT(bank_id, src_id, dst_id, relation) DO UPDATE SET
-         weight = graph_edges.weight + 0.1,
-         updated_at = excluded.updated_at`,
+       VALUES (?, ?, ?, ?, 'co_occurs', ?, ?, ?, ?, ?)`,
+    )
+    const updateEdge = raw.prepare(
+      'UPDATE graph_edges SET weight = ?, source_node_id = ?, props_json = ?, updated_at = ? WHERE id = ?',
     )
     for (let i = 0; i < edgeEntities.length; i += 1) {
       for (let j = i + 1; j < edgeEntities.length; j += 1) {
         const [srcId, dstId] = edgeEntities[i] < edgeEntities[j]
           ? [edgeEntities[i], edgeEntities[j]]
           : [edgeEntities[j], edgeEntities[i]]
-        const eid = stableId('ge', bankId, `${srcId}|${dstId}|co_occurs`)
-        upsertEdge.run(eid, bankId, srcId, dstId, nodeIdNum, now, now)
+        const existingEdge = getEdge.get(bankId, srcId, dstId, 'co_occurs')
+        if (existingEdge) {
+          const parsedIds = parseSourceNodeIds(existingEdge.props_json)
+          const fallbackOwner = existingEdge.source_node_id != null ? String(existingEdge.source_node_id) : null
+          const ids = new Set(parsedIds.length > 0 ? parsedIds : fallbackOwner ? [fallbackOwner] : [])
+          ids.add(nodeIdStr)
+          const nextIds = [...ids].sort()
+          const ownerNum = existingEdge.source_node_id != null ? Number(existingEdge.source_node_id) : nodeIdNum
+          updateEdge.run(
+            computeEdgeWeight(nextIds.length),
+            ownerNum,
+            JSON.stringify({ sourceNodeIds: nextIds }),
+            now,
+            String(existingEdge.id),
+          )
+        } else {
+          const eid = stableId('ge', bankId, `${srcId}|${dstId}|co_occurs`)
+          insertEdge.run(
+            eid,
+            bankId,
+            srcId,
+            dstId,
+            computeEdgeWeight(1),
+            nodeIdNum,
+            JSON.stringify({ sourceNodeIds: [nodeIdStr] }),
+            now,
+            now,
+          )
+        }
       }
     }
 
@@ -366,23 +430,12 @@ export function searchGraph(
     candidateScores.set(clean, (candidateScores.get(clean) ?? 0) + delta)
   }
 
-  // 1. Direct entity matches in graph_nodes
+  // 1. Direct entity matches in graph_nodes (do NOT filter by entity scope/family because shared entities merge sourceNodeIds across families; Step 4 enforces node-level filters).
   const nodeWhere: string[] = []
   const nodeParams: unknown[] = []
-  if (opts.includeRpLore !== true) {
-    nodeWhere.push("scope NOT IN ('rp', 'lore')")
-  }
-  if (allowedPartitions) {
-    nodeWhere.push(`scope IN (${allowedPartitions.map(() => '?').join(', ')})`)
-    nodeParams.push(...allowedPartitions)
-  }
   if (opts.bankId) {
     nodeWhere.push('bank_id = ?')
     nodeParams.push(opts.bankId)
-  }
-  if (opts.family) {
-    nodeWhere.push('family = ?')
-    nodeParams.push(opts.family)
   }
 
   const tokenClauses = tokens.map(() => `(norm_name = ? OR norm_name LIKE ? ESCAPE '\\')`)
@@ -421,7 +474,7 @@ export function searchGraph(
     const placeholders = seedIds.map(() => '?').join(', ')
     const edges = raw
       .prepare(
-        `SELECT src_id, dst_id, weight, source_node_id
+        `SELECT src_id, dst_id, weight, source_node_id, props_json
          FROM graph_edges
          WHERE (src_id IN (${placeholders}) OR dst_id IN (${placeholders}))`,
       )
@@ -433,7 +486,10 @@ export function searchGraph(
       const dstId = String(edge.dst_id)
       const edgeWeight = Math.min(2.0, Math.max(0.1, Number(edge.weight ?? 1.0)))
       const seedWeight = Math.max(seedEntityScores.get(srcId) ?? 0, seedEntityScores.get(dstId) ?? 0)
-      if (edge.source_node_id != null) {
+      const owners = parseSourceNodeIds(edge.props_json)
+      if (owners.length > 0) {
+        for (const ownerId of owners) addScore(ownerId, seedWeight * 0.5 * edgeWeight)
+      } else if (edge.source_node_id != null) {
         addScore(String(edge.source_node_id), seedWeight * 0.5 * edgeWeight)
       }
       if (!seedEntityScores.has(srcId)) {
@@ -449,11 +505,6 @@ export function searchGraph(
       const nPlaceholders = nIds.map(() => '?').join(', ')
       const nWhere = [`id IN (${nPlaceholders})`]
       const nParams: unknown[] = [...nIds]
-      if (opts.includeRpLore !== true) nWhere.push("scope NOT IN ('rp', 'lore')")
-      if (allowedPartitions) {
-        nWhere.push(`scope IN (${allowedPartitions.map(() => '?').join(', ')})`)
-        nParams.push(...allowedPartitions)
-      }
       if (opts.bankId) {
         nWhere.push('bank_id = ?')
         nParams.push(opts.bankId)
@@ -518,6 +569,18 @@ export function searchGraph(
   if (opts.family) {
     filterWhere.push('family = ?')
     filterParams.push(opts.family)
+  }
+  if (opts.visibility) {
+    filterWhere.push('visibility = ?')
+    filterParams.push(opts.visibility)
+  }
+  if (opts.harness) {
+    filterWhere.push('harness = ?')
+    filterParams.push(opts.harness)
+  }
+  if (opts.charId) {
+    filterWhere.push("(char_id = ? OR char_id = '')")
+    filterParams.push(opts.charId)
   }
 
   const validRows = raw

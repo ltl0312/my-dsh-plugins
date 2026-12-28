@@ -622,4 +622,293 @@ describe('graph projection & validity classification', () => {
     expect(third.vector?.failedBatches).toBeGreaterThan(0)
     expect(third.vector?.error).toMatch(/ECONNREFUSED/)
   })
+
+  it('preserves previous model vectors when switching to an offline or dim-mismatched provider', async () => {
+    const db = makeDb()
+    const node = db.upsertByExtKey({
+      extKey: 'model-keep-1',
+      name: '模型切换回滚保护',
+      content: '新模型失败时旧向量不可丢失',
+      scope: 'work',
+      family: 'work',
+    })
+    db.vectors.write('old-model', 4, [
+      {
+        nodeId: Number(node.id),
+        treeType: node.tree_type,
+        vec: quantizeVector(unitVec([1, 0, 0, 0])),
+        contentHash: 'old-hash',
+      },
+    ])
+
+    const offlineNew = makeFakeProvider('new-model-offline', 4, async () => {
+      throw new Error('ECONNREFUSED')
+    })
+    const rOffline = await reindexAll(db, { provider: offlineNew, dim: 4 })
+    expect(rOffline.vector?.droppedModels).toBe(0)
+    expect(db.vectors.load('old-model')).toHaveLength(1)
+
+    const mismatchNew = makeFakeProvider('new-model-bad-dim', 4, async () => [
+      new Float32Array(unitVec([1, 0, 0, 0, 0, 0, 0, 0])),
+    ])
+    const rMismatch = await reindexAll(db, { provider: mismatchNew, dim: 4 })
+    expect(rMismatch.vector?.droppedModels).toBe(0)
+    expect(rMismatch.vector?.error).toMatch(/dim/i)
+    expect(db.vectors.load('old-model')).toHaveLength(1)
+  })
+
+  it('does not shadow work nodes behind shared core/chat entity rows in searchGraph', () => {
+    const db = makeDb()
+    const coreNode = db.upsertByExtKey({
+      extKey: 'shared-core',
+      name: '个人偏好sqlite',
+      content: '日常笔记喜欢用 sqlite',
+      keywords: ['sqlite'],
+      scope: 'core',
+      family: 'chat',
+    })
+    const workNode = db.upsertByExtKey({
+      extKey: 'shared-work',
+      name: '工程存储sqlite',
+      content: '生产插件使用 node:sqlite',
+      keywords: ['sqlite'],
+      scope: 'work',
+      family: 'work',
+    })
+
+    // Core/chat node inserted first so graph_nodes.scope/family is 'core'/'chat'
+    projectRecordToGraph(db, db.getNode(coreNode.id)!)
+    projectRecordToGraph(db, db.getNode(workNode.id)!)
+
+    const workHits = searchGraph(db, ['sqlite'], { family: 'work', partitions: ['work'], limit: 10 })
+    expect(workHits.map((h) => h.nodeId)).toEqual([workNode.id])
+  })
+
+  it('finds freshly inserted raw CJK rows via LIKE supplement even when pre-tokenized rows fill perLaneLimit', async () => {
+    const db = makeDb()
+    const now = 1_700_000_000_000
+    for (let i = 0; i < 4; i += 1) {
+      const n = db.upsertByExtKey({
+        extKey: `pre-cjk-${i}`,
+        name: `缓存预热策略${i}`,
+        content: '缓存预热基础配置说明',
+        keywords: ['缓存预热'],
+        scope: 'work',
+        family: 'work',
+      })
+      setNodeTimestamp(db, n.id, now - (i + 1) * 60_000)
+    }
+
+    ensureFtsTokenizerCurrent(db)
+
+    // Inserted AFTER ensureFtsTokenizerCurrent -> raw unsegmented CJK inside unicode61 memory_fts
+    const fresh = db.upsertByExtKey({
+      extKey: 'fresh-cjk',
+      name: '缓存预热最新故障复盘',
+      content: '缓存预热在重启后命中率提升',
+      keywords: ['缓存预热'],
+      scope: 'work',
+      family: 'work',
+    })
+    setNodeTimestamp(db, fresh.id, now)
+
+    const hits = await hybridSearch(db, null, '缓存预热', {
+      nowMs: now,
+      perLaneLimit: 2,
+      limit: 5,
+    })
+    expect(hits.some((h) => h.id === fresh.id)).toBe(true)
+    const freshHit = hits.find((h) => h.id === fresh.id)!
+    expect(freshHit.lanes.fts).toBeGreaterThan(0)
+    expect(freshHit.lanes.fts).toBeLessThanOrEqual(1)
+  })
+
+  it('normalizes over-unit embeddings consistently between reindexAll and VectorChannel.rank', async () => {
+    const db = makeDb()
+    const target = db.upsertByExtKey({
+      extKey: 'unnorm-target',
+      name: '向量归一化目标',
+      content: '方向接近 [10, 1]',
+      scope: 'work',
+      family: 'work',
+    })
+    const distractor = db.upsertByExtKey({
+      extKey: 'unnorm-distractor',
+      name: '向量归一化干扰',
+      content: '方向接近 [10, 10]',
+      scope: 'work',
+      family: 'work',
+    })
+
+    // Without normalization, [10, 1, 0, 0] and [10, 10, 0, 0] both saturate to [127, 127, 0, 0] / [127, 127]
+    const overUnitProvider = makeFakeProvider('unnorm-m', 4, async (texts) =>
+      texts.map((t) => {
+        if (t.includes('向量归一化目标')) return new Float32Array([10, 1, 0, 0])
+        if (t.includes('向量归一化干扰')) return new Float32Array([10, 10, 0, 0])
+        return new Float32Array([10, 0, 0, 0])
+      }),
+    )
+    await reindexAll(db, { provider: overUnitProvider, dim: 4 })
+
+    const channel = new VectorChannel(db.vectors, overUnitProvider)
+    const ranked = await channel.rank('查询', { topK: 2 })
+    expect(ranked).not.toBeNull()
+    expect(ranked![0].nodeId).toBe(Number(target.id))
+    expect(ranked![1].nodeId).toBe(Number(distractor.id))
+    expect(ranked![0].score).toBeGreaterThan(ranked![1].score)
+  })
+
+  it('does not let out-of-scope rp/lore or retired rows starve valid work rows in vec or graph lanes', async () => {
+    const db = makeDb()
+    const now = 1_700_000_000_000
+
+    const validWork = db.upsertByExtKey({
+      extKey: 'valid-work-starve',
+      name: '关键部署结论',
+      content: '网关端口监听说明',
+      keywords: ['网关端口'],
+      scope: 'work',
+      family: 'work',
+    })
+    setNodeTimestamp(db, validWork.id, now)
+    projectRecordToGraph(db, db.getNode(validWork.id)!)
+
+    const vecRows = [
+      {
+        nodeId: Number(validWork.id),
+        treeType: validWork.tree_type,
+        vec: quantizeVector(unitVec([0.9, 0.43, 0, 0])),
+        contentHash: 'vw',
+      },
+    ]
+
+    for (let i = 0; i < 6; i += 1) {
+      const rp = db.upsertByExtKey({
+        extKey: `rp-starve-${i}`,
+        name: `角色干扰${i}`,
+        content: '网关端口 RP 干扰',
+        keywords: ['网关端口'],
+        scope: 'rp',
+        family: 'chat',
+        charId: 'firefly',
+        path: `/rp/firefly/starve${i}/`,
+      })
+      vecRows.push({
+        nodeId: Number(rp.id),
+        treeType: rp.tree_type,
+        vec: quantizeVector(unitVec([1, 0, 0, 0])),
+        contentHash: `vrp-${i}`,
+      })
+
+      const retired = db.upsertByExtKey({
+        extKey: `ret-starve-${i}`,
+        name: `退役干扰${i}`,
+        content: '网关端口 retired 干扰',
+        keywords: ['网关端口'],
+        scope: 'work',
+        family: 'work',
+      })
+      rawDb(db).prepare("UPDATE nodes SET status = 'retired' WHERE id = ?").run(Number(retired.id))
+      vecRows.push({
+        nodeId: Number(retired.id),
+        treeType: retired.tree_type,
+        vec: quantizeVector(unitVec([1, 0, 0, 0])),
+        contentHash: `vret-${i}`,
+      })
+    }
+    db.vectors.write('starve-m', 4, vecRows)
+
+    const provider = makeFakeProvider('starve-m', 4, async () => [new Float32Array(unitVec([1, 0, 0, 0]))])
+    const channel = new VectorChannel(db.vectors, provider)
+
+    const res = await hybridSearch(db, channel, '网关端口', {
+      nowMs: now,
+      family: 'work',
+      partitions: ['work'],
+      perLaneLimit: 2,
+      vectorTopK: 2,
+      limit: 5,
+    })
+    expect(res.map((r) => r.id)).toEqual([validWork.id])
+    expect(res[0].lanes.vecRank).toBe(1)
+    expect(res[0].lanes.graphRank).toBe(1)
+  })
+
+  it('tracks shared graph_edges owners without weight inflation and cleans up rp/lore transitions', () => {
+    const db = makeDb()
+    const n1 = db.upsertByExtKey({
+      extKey: 'edge-owner-1',
+      name: '节点一',
+      content: 'alpha beta first',
+      keywords: ['alpha', 'beta'],
+      scope: 'work',
+      family: 'work',
+    })
+    const n2 = db.upsertByExtKey({
+      extKey: 'edge-owner-2',
+      name: '节点二',
+      content: 'alpha beta second',
+      keywords: ['alpha', 'beta'],
+      scope: 'work',
+      family: 'work',
+    })
+
+    projectRecordToGraph(db, db.getNode(n1.id)!)
+    projectRecordToGraph(db, db.getNode(n2.id)!)
+
+    const readCoEdge = () =>
+      rawDb(db)
+        .prepare("SELECT id, weight, source_node_id, props_json FROM graph_edges WHERE relation = 'co_occurs'")
+        .all()
+        .find((row) => {
+          const owners = JSON.parse(String(row.props_json ?? '{}')).sourceNodeIds as string[] | undefined
+          return owners && owners.length > 0
+        })
+
+    // Query specifically the alpha-beta edge via graph_nodes norm_names
+    const getAlphaBetaEdge = () =>
+      rawDb(db)
+        .prepare(
+          `SELECT e.id, e.weight, e.source_node_id, e.props_json
+           FROM graph_edges e
+           JOIN graph_nodes s ON s.id = e.src_id
+           JOIN graph_nodes d ON d.id = e.dst_id
+           WHERE (s.norm_name = 'alpha' AND d.norm_name = 'beta')
+              OR (s.norm_name = 'beta' AND d.norm_name = 'alpha')`,
+        )
+        .get()
+
+    expect(readCoEdge()).toBeDefined()
+    const edge1 = getAlphaBetaEdge()!
+    expect(Number(edge1.weight)).toBeCloseTo(1.1, 6)
+    expect(JSON.parse(String(edge1.props_json)).sourceNodeIds).toEqual([n1.id, n2.id].sort())
+
+    // Modify n1 content (forces re-projection past hash guard) -> weight must NOT inflate!
+    db.updateNode(n1.id, { content: 'alpha beta first revised' })
+    projectRecordToGraph(db, db.getNode(n1.id)!)
+    const edgeAfterReproj = getAlphaBetaEdge()!
+    expect(Number(edgeAfterReproj.weight)).toBeCloseTo(1.1, 6)
+    expect(JSON.parse(String(edgeAfterReproj.props_json)).sourceNodeIds).toEqual([n1.id, n2.id].sort())
+
+    // Transition n1 from work -> rp -> n1 cleaned up, shared edge preserved under n2!
+    rawDb(db).prepare("UPDATE nodes SET scope = 'rp', family = 'chat' WHERE id = ?").run(Number(n1.id))
+    projectRecordToGraph(db, db.getNode(n1.id)!)
+
+    const projectedAfterRp = rawDb(db)
+      .prepare('SELECT node_id FROM graph_projected_records')
+      .all()
+      .map((r) => String(r.node_id))
+    expect(projectedAfterRp).not.toContain(n1.id)
+    expect(projectedAfterRp).toContain(n2.id)
+
+    const edgeAfterRp = getAlphaBetaEdge()!
+    expect(Number(edgeAfterRp.weight)).toBeCloseTo(1.0, 6)
+    expect(String(edgeAfterRp.source_node_id)).toBe(n2.id)
+    expect(JSON.parse(String(edgeAfterRp.props_json)).sourceNodeIds).toEqual([n2.id])
+
+    // Retire n2 -> shared edge now has zero owners and is deleted!
+    rawDb(db).prepare("UPDATE nodes SET status = 'retired' WHERE id = ?").run(Number(n2.id))
+    projectRecordToGraph(db, db.getNode(n2.id)!)
+    expect(getAlphaBetaEdge()).toBeUndefined()
+  })
 })

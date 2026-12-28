@@ -11,6 +11,8 @@ export interface VectorRankOptions {
   treeTypes?: string[]
   topK?: number
   minScore?: number
+  /** Optional pre-truncation filter so out-of-scope vectors never consume topK slots. */
+  filter?: (nodeId: number, treeType: string) => boolean
 }
 
 export interface VectorHit {
@@ -29,7 +31,7 @@ export interface VectorChannelOptions {
 export const ROW_CACHE_TTL_MS = 60_000
 export const FAILURE_COOLDOWN_MS = 5_000
 
-function normalizeIfOverUnit(vec: Float32Array): Float32Array {
+export function normalizeIfOverUnit(vec: Float32Array): Float32Array {
   let sumSq = 0
   for (let i = 0; i < vec.length; i += 1) sumSq += vec[i] * vec[i]
   const norm = Math.sqrt(sumSq)
@@ -136,6 +138,7 @@ export class VectorChannel {
       if (row.vec.length !== queryVec.length) continue
       compatibleRows += 1
       if (treeTypes && !treeTypes.has(row.treeType)) continue
+      if (options.filter && !options.filter(row.nodeId, row.treeType)) continue
       const score = cosineInt8(queryVec, row.vec)
       if (score < minScore) continue
       scored.push({ nodeId: row.nodeId, score })

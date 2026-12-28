@@ -173,7 +173,9 @@ function runFtsLane(
   const raw = resolveRawDb(db)
   const unicodeMode = isUnicode61Fts(db)
   const queryTokens = unicodeMode ? tokenizeToArray(query, getTokenizer()) : []
-  const scored = new Map<string, number>()
+  const rawBm25 = new Map<string, { score: number; updatedAt: number }>()
+  const likeMatches = new Map<string, { hits: number; updatedAt: number }>()
+  const oversampleLimit = Math.max(perLaneLimit * 4, 50)
 
   const whereScope: string[] = []
   const scopeParams: unknown[] = []
@@ -219,25 +221,25 @@ function runFtsLane(
     try {
       const rows = raw
         .prepare(
-          `SELECT n.id, bm25(memory_fts, 0.2, 2.0, 1.5, 1.0, 1.5, 3.0) AS bm25_score
+          `SELECT n.id, n.updated_at, bm25(memory_fts, 0.2, 2.0, 1.5, 1.0, 1.5, 3.0) AS bm25_score
            FROM memory_fts
            JOIN nodes n ON n.id = memory_fts.rowid
            WHERE ${where.join(' AND ')}
-           ORDER BY bm25_score ASC, n.id ASC
+           ORDER BY bm25_score ASC, n.updated_at DESC, n.id ASC
            LIMIT ?`,
         )
-        .all(matchExpr, ...scopeParams, perLaneLimit)
+        .all(matchExpr, ...scopeParams, oversampleLimit)
       for (const row of rows) {
         const id = String(row.id)
         const bm25 = Math.max(0.0001, -Number(row.bm25_score ?? 0))
-        scored.set(id, bm25)
+        rawBm25.set(id, { score: bm25 / (bm25 + 1), updatedAt: Number(row.updated_at ?? 0) })
       }
     } catch {
       /* malformed FTS query falls through to LIKE supplement */
     }
   }
 
-  // 2. LIKE fallback/supplement covers short terms and freshly triggered rows not yet pre-tokenized
+  // 2. Always merge LIKE supplement so freshly triggered raw-CJK rows surface even when pre-tokenized rows fill perLaneLimit
   const likeTerms = [
     ...new Set(
       (unicodeMode ? [...queryTokens, ...expandQueryCandidates(query, 8)] : expandQueryCandidates(query, 12))
@@ -246,7 +248,7 @@ function runFtsLane(
     ),
   ].slice(0, 12)
 
-  if (likeTerms.length > 0 && scored.size < perLaneLimit) {
+  if (likeTerms.length > 0) {
     const groups: string[] = []
     const likeParams: unknown[] = []
     for (const term of likeTerms) {
@@ -257,29 +259,49 @@ function runFtsLane(
     const where = [`(${groups.join(' OR ')})`, ...whereScope]
     const rows = raw
       .prepare(
-        `SELECT n.id, n.name, n.content, n.keywords, n.tags
+        `SELECT n.id, n.name, n.content, n.keywords, n.tags, n.updated_at
          FROM nodes n
          WHERE ${where.join(' AND ')}
          ORDER BY n.updated_at DESC, n.id ASC
          LIMIT ?`,
       )
-      .all(...likeParams, ...scopeParams, perLaneLimit)
+      .all(...likeParams, ...scopeParams, oversampleLimit)
     for (const row of rows) {
       const id = String(row.id)
-      if (scored.has(id)) continue
+      if (rawBm25.has(id)) continue
       const haystack = `${String(row.name ?? '')}\n${String(row.content ?? '')}\n${String(row.keywords ?? '')}\n${String(row.tags ?? '')}`.toLowerCase()
       let hits = 0
       for (const term of likeTerms) {
         if (haystack.includes(term.toLowerCase())) hits += 1
       }
-      if (hits > 0) scored.set(id, hits * 0.5)
+      if (hits > 0) {
+        likeMatches.set(id, { hits, updatedAt: Number(row.updated_at ?? 0) })
+      }
     }
   }
 
-  return [...scored.entries()]
-    .map(([nodeId, score]) => ({ nodeId, score }))
-    .sort((a, b) => b.score - a.score || Number(a.nodeId) - Number(b.nodeId))
+  // Normalize LIKE supplement onto the exact same (0, 1] scale as normalized BM25 hits
+  let maxBm25Norm = 0
+  for (const entry of rawBm25.values()) {
+    if (entry.score > maxBm25Norm) maxBm25Norm = entry.score
+  }
+  const likeScale = maxBm25Norm > 0 ? maxBm25Norm : 1
+  const merged: Array<{ nodeId: string; score: number; updatedAt: number }> = []
+  for (const [nodeId, entry] of rawBm25) {
+    merged.push({ nodeId, score: entry.score, updatedAt: entry.updatedAt })
+  }
+  for (const [nodeId, entry] of likeMatches) {
+    merged.push({
+      nodeId,
+      score: (entry.hits / likeTerms.length) * likeScale,
+      updatedAt: entry.updatedAt,
+    })
+  }
+
+  return merged
+    .sort((a, b) => b.score - a.score || b.updatedAt - a.updatedAt || Number(a.nodeId) - Number(b.nodeId))
     .slice(0, perLaneLimit)
+    .map(({ nodeId, score }) => ({ nodeId, score }))
 }
 
 function importanceScore(node: StoredMemoryNode): number {
@@ -363,18 +385,31 @@ export async function hybridSearch(
     rrfSumMap.set(nodeId, (rrfSumMap.get(nodeId) ?? 0) + rrfContribution(rank, RRF_K))
   }
 
+  const nodeCache = new Map<string, StoredMemoryNode | null>()
+  const getCachedNode = (id: string): StoredMemoryNode | null => {
+    if (nodeCache.has(id)) return nodeCache.get(id) ?? null
+    const node = db.getNode(id)
+    nodeCache.set(id, node)
+    return node
+  }
+  const isNodeEligible = (id: string): boolean => {
+    const node = getCachedNode(id)
+    return Boolean(node && nodePassesScope(node, opts, effectivePartitions, bankFilter))
+  }
+
   // Primary lane 1: FTS
   if (enabledLanes.fts) {
     const ftsHits = runFtsLane(db, cleanQuery, opts, effectivePartitions, bankFilter, perLaneLimit)
     ftsHits.forEach((hit, idx) => recordLaneHit(hit.nodeId, 'fts', idx + 1, hit.score))
   }
 
-  // Primary lane 2: Vector (optional; clean null on offline/dim mismatch; denominator stays fixed!)
+  // Primary lane 2: Vector (optional; filter before topK truncation so out-of-scope vectors never starve valid rows!)
   if (enabledLanes.vec && vector !== null) {
     const vecHits = await vector.rank(cleanQuery, {
       treeTypes: bankFilter ? [bankFilter] : undefined,
       topK: opts.vectorTopK ?? perLaneLimit,
       minScore: opts.vectorMinScore ?? -1,
+      filter: (nodeId) => isNodeEligible(String(nodeId)),
     })
     if (vecHits !== null) {
       for (const hit of vecHits) {
@@ -383,7 +418,7 @@ export async function hybridSearch(
     }
   }
 
-  // Primary lane 3: Derived Graph
+  // Primary lane 3: Derived Graph (node-level scope/visibility/harness/charId enforced before limit truncation)
   if (enabledLanes.graph && queryTokens.length > 0) {
     const graphHits = searchGraph(db, queryTokens, {
       bankId: bankFilter,
@@ -391,6 +426,9 @@ export async function hybridSearch(
       includeRpLore: opts.includeRpLore,
       includeHistorical: opts.includeHistorical,
       family: opts.family,
+      visibility: opts.visibility,
+      harness: opts.harness,
+      charId: opts.charId,
       limit: perLaneLimit,
     })
     graphHits.forEach((hit, idx) => recordLaneHit(hit.nodeId, 'graph', idx + 1, hit.score))
@@ -399,7 +437,7 @@ export async function hybridSearch(
   // Hydrate primary union (fts ∪ vec ∪ graph) and enforce uniform scope filters
   const nodeMap = new Map<string, StoredMemoryNode>()
   for (const id of [...laneScoresMap.keys()]) {
-    const node = db.getNode(id)
+    const node = getCachedNode(id)
     if (!node || !nodePassesScope(node, opts, effectivePartitions, bankFilter)) {
       laneScoresMap.delete(id)
       rrfSumMap.delete(id)
