@@ -146,6 +146,7 @@ export interface UpsertPageInput {
 
 export interface ListPagesFilter {
   bankId?: string
+  visibility?: MemoryVisibility
   scope?: MemoryPartition
   partitions?: MemoryPartition[]
   family?: MemoryFamily
@@ -1308,6 +1309,11 @@ export class MemoryDB {
     if (filter.bankId) {
       where.push('bank_id = ?')
       params.push(filter.bankId)
+    }
+    if (filter.visibility === 'global') {
+      where.push("bank_id = 'global'")
+    } else if (filter.visibility === 'workspace') {
+      where.push("bank_id != 'global'")
     }
     if (filter.scope) {
       where.push('scope = ?')

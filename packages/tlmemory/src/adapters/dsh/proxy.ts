@@ -27,7 +27,8 @@ interface WebServerLike {
 
 export interface DshProxyOptions {
   homeDir?: string
-  getDaemonConn: () => Promise<{ baseUrl: string; token: string } | null>
+  getDaemonConn: (opts?: { verifyHealth?: boolean }) => Promise<{ baseUrl: string; token: string } | null>
+  invalidateDaemonConn?: (expectedBaseUrl?: string) => void
   readAuthToken?: () => string | null
   getDashboardPort?: () => number
   fetchImpl?: typeof fetch
@@ -166,7 +167,7 @@ export function registerDshProxyRoutes(ctx: Context, opts: DshProxyOptions): () 
       let daemonRunning = false
       let dashboard = `http://${LOOPBACK_HOST}:${getPort()}`
       try {
-        const conn = await opts.getDaemonConn()
+        const conn = await opts.getDaemonConn({ verifyHealth: true })
         if (conn) {
           daemonRunning = true
           dashboard = conn.baseUrl
@@ -228,27 +229,57 @@ export function registerDshProxyRoutes(ctx: Context, opts: DshProxyOptions): () 
         if (bodyRes.body.length > 0) bodyBuf = bodyRes.body
       }
 
-      // Explicitly build outbound headers: NEVER forward client Authorization/Cookie/X-TLMemory-Token.
-      const outHeaders: Record<string, string> = {
-        Authorization: `Bearer ${token}`,
-      }
-      const reqContentType = req.headers['content-type']
-      if (typeof reqContentType === 'string' && reqContentType.trim()) {
-        outHeaders['Content-Type'] = reqContentType
-      }
-      const reqAccept = req.headers.accept
-      if (typeof reqAccept === 'string' && reqAccept.trim()) {
-        outHeaders.Accept = reqAccept
-      }
-
-      try {
-        const upstreamUrl = `${conn.baseUrl.replace(/\/+$/, '')}${subpath}`
-        const upstream = await fetchImpl(upstreamUrl, {
+      const forwardToDaemon = async (
+        targetConn: { baseUrl: string; token: string },
+        bearerToken: string,
+      ): Promise<Response> => {
+        // Explicitly build outbound headers: NEVER forward client Authorization/Cookie/X-TLMemory-Token.
+        const outHeaders: Record<string, string> = {
+          Authorization: `Bearer ${bearerToken}`,
+        }
+        const reqContentType = req.headers['content-type']
+        if (typeof reqContentType === 'string' && reqContentType.trim()) {
+          outHeaders['Content-Type'] = reqContentType
+        }
+        const reqAccept = req.headers.accept
+        if (typeof reqAccept === 'string' && reqAccept.trim()) {
+          outHeaders.Accept = reqAccept
+        }
+        const upstreamUrl = `${targetConn.baseUrl.replace(/\/+$/, '')}${subpath}`
+        return fetchImpl(upstreamUrl, {
           method,
           headers: outHeaders,
           body: bodyBuf ? new Uint8Array(bodyBuf) : undefined,
           signal: AbortSignal.timeout(PROXY_TIMEOUT_MS),
         })
+      }
+
+      let activeToken = token
+      try {
+        let upstream: Response
+        try {
+          upstream = await forwardToDaemon(conn, activeToken)
+        } catch (firstErr) {
+          opts.invalidateDaemonConn?.(conn.baseUrl)
+          const freshConn = await opts.getDaemonConn({ verifyHealth: true }).catch(() => null)
+          const freshToken = readToken() ?? freshConn?.token ?? null
+          if (!freshConn || !freshToken || freshConn.baseUrl === conn.baseUrl) {
+            throw firstErr
+          }
+          activeToken = freshToken
+          upstream = await forwardToDaemon(freshConn, activeToken)
+        }
+
+        if (upstream.status === 401) {
+          opts.invalidateDaemonConn?.(conn.baseUrl)
+          const freshConn = await opts.getDaemonConn({ verifyHealth: true }).catch(() => null)
+          const freshToken = readToken() ?? freshConn?.token ?? null
+          if (freshConn && freshToken && (freshConn.baseUrl !== conn.baseUrl || freshToken !== activeToken)) {
+            activeToken = freshToken
+            upstream = await forwardToDaemon(freshConn, activeToken)
+          }
+        }
+
         const respBuf = Buffer.from(await upstream.arrayBuffer())
         const respHeaders: Record<string, string> = {
           'cache-control': 'no-store',
@@ -260,9 +291,10 @@ export function registerDshProxyRoutes(ctx: Context, opts: DshProxyOptions): () 
         res.writeHead(upstream.status, respHeaders)
         res.end(respBuf)
       } catch (err) {
+        opts.invalidateDaemonConn?.(conn.baseUrl)
         sendJson(res, 502, {
           ok: false,
-          error: `Daemon proxy error: ${sanitizeError(err, token)}`,
+          error: `Daemon proxy error: ${sanitizeError(err, activeToken)}`,
         })
       }
     },

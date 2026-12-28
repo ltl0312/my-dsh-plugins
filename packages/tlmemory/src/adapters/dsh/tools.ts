@@ -253,21 +253,62 @@ async function dispatchDshTool(
       if (!id) {
         const ruleName = nonEmptyString(args.ruleName)
         if (!ruleName) return daemonError(rawName, 'id (or legacy rule_name) is required')
+        const allowCrossScope = args.allowCrossScope === true
+        const workspaceBank = opts.resolveBankId(execCtx)
         const params = new URLSearchParams({ leavesOnly: 'true' })
-        if (args.treeScope === 'global') params.set('bankId', 'global')
-        if (args.treeScope === 'project') params.set('visibility', 'workspace')
+        if (args.treeScope === 'global') {
+          if (!allowCrossScope) {
+            return daemonError(
+              rawName,
+              'Deletion refused: deleting global memory requires allowCrossScope: true',
+            )
+          }
+          params.set('bankId', 'global')
+        } else if (args.treeScope === 'project') {
+          params.set('visibility', 'workspace')
+          if (!allowCrossScope) {
+            if (!workspaceBank || workspaceBank === 'global') {
+              return daemonError(
+                rawName,
+                'Deletion refused: workspace bankId could not be resolved; specify id or allowCrossScope: true',
+              )
+            }
+            params.set('bankId', workspaceBank)
+          }
+        }
         const listRes = await client.request<{
-          data?: Array<{ id: string; name: string; tree_type?: string; visibility?: string }>
+          data?: Array<{
+            id: string
+            name: string
+            bank_id?: string
+            tree_type?: string
+            visibility?: string
+          }>
         }>('GET', `/api/nodes?${params.toString()}`)
         if (!listRes.ok) return daemonError(rawName, listRes.error)
-        const matches = (listRes.data?.data ?? []).filter((n) => {
-          if (n.name !== ruleName) return false
-          if (args.treeScope === 'project' && (n.tree_type === 'global' || n.visibility === 'global')) {
-            return false
+        const namedMatches = (listRes.data?.data ?? []).filter((n) => n.name === ruleName)
+        const matches = namedMatches.filter((n) => {
+          if (args.treeScope === 'project') {
+            if (n.tree_type === 'global' || n.visibility === 'global' || n.bank_id === 'global') {
+              return false
+            }
+            if (!allowCrossScope && workspaceBank) {
+              const nodeBank = n.bank_id ?? n.tree_type
+              if (nodeBank && nodeBank !== workspaceBank) return false
+            }
           }
+          if (args.treeScope === 'global' && !allowCrossScope) return false
           return true
         })
-        if (matches.length === 0) return daemonError(rawName, `Memory node '${ruleName}' not found`)
+        if (matches.length === 0) {
+          if (namedMatches.length > 0 && !allowCrossScope) {
+            return daemonError(
+              rawName,
+              `Deletion refused: '${ruleName}' belongs to a different scope; pass allowCrossScope: true`,
+            )
+          }
+          return daemonError(rawName, `Memory node '${ruleName}' not found`)
+        }
         if (matches.length > 1) return daemonError(rawName, `Multiple memory nodes matched '${ruleName}'; specify id`)
         id = matches[0].id
       }

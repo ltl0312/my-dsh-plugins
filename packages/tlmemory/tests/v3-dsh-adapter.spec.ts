@@ -7,6 +7,8 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { EventEmitter } from 'node:events'
 import { CORE_TOOL_NAMES, LEGACY_TOOL_ALIAS_NAMES } from '../src/core/tool-defs.js'
+import { MemoryDB } from '../src/core/db.js'
+import { DaemonServer } from '../src/daemon/server.js'
 import { ensureDaemon } from '../src/daemon/client.js'
 import { applyDshAdapter, type TLMemoryService } from '../src/adapters/dsh/index.js'
 import { apply as rootApply } from '../src/index.js'
@@ -596,5 +598,248 @@ describe('tlmemory v3 DSH adapter', () => {
       )
     }
     expect(fs.readFileSync(path.join(distDir, 'daemon.js'), 'utf8')).toContain('node:sqlite')
+  })
+
+  it('invalidates cached daemon connection on restart/crash and recovers on a new port', async () => {
+    const homeDir = makeTempDir('tlmem-dsh-restart-')
+    const token = 'restart-test-token-abc123'
+    fs.writeFileSync(path.join(homeDir, 'auth.token'), `${token}\n`, { mode: 0o600 })
+
+    const makeServer = (label: string) =>
+      http.createServer((req, res) => {
+        req.resume()
+        req.on('end', () => {
+          if (req.url === '/api/health') {
+            res.writeHead(200, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ ok: true, service: 'tlmemory', version: '3.0.0' }))
+            return
+          }
+          if (req.url === '/api/status') {
+            res.writeHead(200, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ ok: true, instance: label }))
+            return
+          }
+          res.writeHead(404)
+          res.end()
+        })
+      })
+
+    const srv1 = makeServer('v1')
+    await new Promise<void>((resolve) => srv1.listen(0, '127.0.0.1', resolve))
+    const url1 = `http://127.0.0.1:${(srv1.address() as { port: number }).port}`
+
+    let activeUrl = url1
+    let ensureCalls = 0
+    const host = createFakeDshContext()
+    const dispose = applyDshAdapter(
+      host.ctx,
+      {},
+      {
+        homeDir,
+        ensureDaemonFn: async () => {
+          ensureCalls += 1
+          return { baseUrl: activeUrl, token }
+        },
+      },
+    )
+
+    try {
+      const service = host.provided.get('tlmemory') as TLMemoryService
+      expect((await service.status())?.instance).toBe('v1')
+      expect(service.daemonUrl).toBe(url1)
+      expect(ensureCalls).toBe(1)
+
+      // Kill daemon v1 and bring up daemon v2 on a different port.
+      await new Promise<void>((resolve) => srv1.close(() => resolve()))
+      const srv2 = makeServer('v2')
+      await new Promise<void>((resolve) => srv2.listen(0, '127.0.0.1', resolve))
+      const url2 = `http://127.0.0.1:${(srv2.address() as { port: number }).port}`
+      activeUrl = url2
+
+      try {
+        // 1) Health endpoint re-probes and re-discovers v2.
+        const healthRoute = host.findRoute('exact', '/api/tlmemory/health')!
+        const healthCap = createFakeHttpRes()
+        await healthRoute.handler(
+          createFakeHttpReq('GET', '/api/tlmemory/health', { host: '127.0.0.1:3000' }),
+          healthCap.res,
+        )
+        const healthJson = JSON.parse((await healthCap.done).body) as { dashboard: string; daemonRunning: boolean }
+        expect(healthJson.daemonRunning).toBe(true)
+        expect(healthJson.dashboard).toBe(url2)
+
+        // 2) Service status recovers cleanly on v2.
+        expect((await service.status())?.instance).toBe('v2')
+        expect(service.daemonUrl).toBe(url2)
+        expect(ensureCalls).toBeGreaterThanOrEqual(2)
+
+        // 3) Proxy route recovers on v2 even if it hits a dead cached port first.
+        const proxyRoute = host.findRoute('prefix', '/api/tlmemory/proxy')!
+        const proxyCap = createFakeHttpRes()
+        await proxyRoute.handler(
+          createFakeHttpReq('GET', '/api/tlmemory/proxy/api/status', {
+            host: '127.0.0.1:3000',
+            origin: 'http://127.0.0.1:3000',
+          }),
+          proxyCap.res,
+        )
+        const proxyOut = await proxyCap.done
+        expect(proxyOut.status).toBe(200)
+        expect(JSON.parse(proxyOut.body).instance).toBe('v2')
+      } finally {
+        await new Promise<void>((resolve) => srv2.close(() => resolve()))
+      }
+    } finally {
+      dispose()
+    }
+  })
+
+  it('DaemonServer GET /api/pages supports visibility=global and visibility=workspace', async () => {
+    const db = new MemoryDB(':memory:')
+    db.upsertPage({
+      bank_id: 'global',
+      scope: 'core',
+      family: 'work',
+      slug: 'global-guide',
+      title: 'Global Guide',
+      body: 'Shared across workspaces',
+    })
+    db.upsertPage({
+      bank_id: 'repo:ws-alpha',
+      scope: 'work',
+      family: 'work',
+      slug: 'alpha-guide',
+      title: 'Alpha Guide',
+      body: 'Workspace specific',
+    })
+
+    const homeDir = makeTempDir('tlmem-pages-vis-')
+    const token = 'pages-vis-token-xyz'
+    const server = new DaemonServer({
+      db,
+      dbPath: ':memory:',
+      homeDir,
+      port: 0,
+      token,
+    })
+    const bound = await server.start()
+    expect(bound).toBe('bound')
+
+    try {
+      const baseUrl = server.getBaseUrl()
+      const globalRes = await fetch(`${baseUrl}/api/pages?visibility=global`, {
+        headers: { Authorization: `Bearer ${token}` },
+      })
+      expect(globalRes.status).toBe(200)
+      const globalPages = ((await globalRes.json()) as { data: Array<{ bank_id: string; slug: string }> }).data
+      expect(globalPages.map((p) => p.slug)).toEqual(['global-guide'])
+
+      const wsRes = await fetch(`${baseUrl}/api/pages?visibility=workspace`, {
+        headers: { Authorization: `Bearer ${token}` },
+      })
+      expect(wsRes.status).toBe(200)
+      const wsPages = ((await wsRes.json()) as { data: Array<{ bank_id: string; slug: string }> }).data
+      expect(wsPages.map((p) => p.slug)).toEqual(['alpha-guide'])
+    } finally {
+      await server.stop()
+      db.close()
+    }
+  })
+
+  it('client panel defaults to authenticated proxy nodes tab and does not mount unauthenticated board iframe', () => {
+    const clientSrc = fs.readFileSync(path.join(packageDir, 'src', 'client', 'index.tsx'), 'utf8')
+    expect(clientSrc).toContain("useState<PanelTab>('nodes')")
+    expect(clientSrc).not.toContain("React.createElement('iframe'")
+    expect(clientSrc).toContain('extractLiveDashboardUrl')
+  })
+
+  it('tlmemory_delete by ruleName scopes by resolved bankId and blocks cross-scope deletion without allowCrossScope', async () => {
+    const homeDir = makeTempDir('tlmem-del-scope-')
+    const repoHere = makeTempDir('tlmem-repo-here-')
+    const hereBank = 'repo:here-111'
+    fs.writeFileSync(
+      path.join(homeDir, 'config.json'),
+      JSON.stringify({ bankMap: { [repoHere]: hereBank } }),
+      'utf8',
+    )
+
+    const allNodes = [
+      { id: 'n-other', name: 'dup-rule', bank_id: 'repo:other-222', tree_type: 'repo:other-222', visibility: 'workspace' },
+      { id: 'n-here', name: 'dup-rule', bank_id: hereBank, tree_type: hereBank, visibility: 'workspace' },
+      { id: 'n-global', name: 'dup-rule', bank_id: 'global', tree_type: 'global', visibility: 'global' },
+      { id: 'n-only-other', name: 'only-other', bank_id: 'repo:other-222', tree_type: 'repo:other-222', visibility: 'workspace' },
+    ]
+    const seenUrls: string[] = []
+    const deletedIds: string[] = []
+
+    const fakeDaemon = http.createServer((req, res) => {
+      req.resume()
+      req.on('end', () => {
+        seenUrls.push(`${req.method} ${req.url}`)
+        if (req.method === 'GET' && req.url?.startsWith('/api/nodes?')) {
+          const parsed = new URL(req.url, 'http://127.0.0.1')
+          const bankId = parsed.searchParams.get('bankId')
+          const vis = parsed.searchParams.get('visibility')
+          const filtered = allNodes.filter((n) => {
+            if (bankId && n.bank_id !== bankId) return false
+            if (vis && n.visibility !== vis) return false
+            return true
+          })
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ data: filtered }))
+          return
+        }
+        if (req.method === 'DELETE' && req.url?.startsWith('/api/nodes/')) {
+          const id = decodeURIComponent(req.url.slice('/api/nodes/'.length))
+          deletedIds.push(id)
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: true }))
+          return
+        }
+        res.writeHead(404)
+        res.end()
+      })
+    })
+    await new Promise<void>((resolve) => fakeDaemon.listen(0, '127.0.0.1', resolve))
+    const baseUrl = `http://127.0.0.1:${(fakeDaemon.address() as { port: number }).port}`
+
+    const host = createFakeDshContext()
+    const dispose = applyDshAdapter(
+      host.ctx,
+      {},
+      { homeDir, ensureDaemonFn: async () => ({ baseUrl, token: 'tok' }) },
+    )
+
+    try {
+      const delTool = host.tools.get('tlmemory_delete')!
+
+      // 1) Duplicate name across workspaces + global: deletes ONLY repo:here-111 node.
+      const okRes = await delTool.execute(
+        { rule_name: 'dup-rule', tree_scope: 'project', confirm: true },
+        { cwd: repoHere },
+      )
+      expect(JSON.parse(okRes.content[0].text)).toMatchObject({ ok: true, id: 'n-here', success: true })
+      expect(deletedIds).toEqual(['n-here'])
+      expect(seenUrls.some((u) => u.includes(`bankId=${encodeURIComponent(hereBank)}`))).toBe(true)
+
+      // 2) Node only in another workspace: refused when allowCrossScope is false.
+      const otherRes = await delTool.execute(
+        { rule_name: 'only-other', tree_scope: 'project', confirm: true },
+        { cwd: repoHere },
+      )
+      expect(JSON.parse(otherRes.content[0].text).ok).toBe(false)
+      expect(deletedIds).toEqual(['n-here'])
+
+      // 3) Global node deletion without allowCrossScope: refused.
+      const globalRes = await delTool.execute(
+        { rule_name: 'dup-rule', tree_scope: 'global', confirm: true },
+        { cwd: repoHere },
+      )
+      expect(JSON.parse(globalRes.content[0].text).ok).toBe(false)
+      expect(deletedIds).toEqual(['n-here'])
+    } finally {
+      dispose()
+      await new Promise<void>((resolve) => fakeDaemon.close(() => resolve()))
+    }
   })
 })

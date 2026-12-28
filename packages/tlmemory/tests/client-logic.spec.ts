@@ -22,6 +22,7 @@ import {
   activationBroadcasts,
   createPanelState,
   dashboardUrl,
+  extractLiveDashboardUrl,
   isSelfActivation,
   markPanelActivation,
   probeDashboardHealth,
@@ -176,5 +177,15 @@ describe('中心列单占协议', () => {
       expect(isSelfActivation(event)).toBe(true)
       expect(shouldRelinquishColumn(event)).toBe(false)
     }
+  })
+})
+
+describe('v3 宿主健康 JSON 解析', () => {
+  it('extractLiveDashboardUrl 只接受本机回环地址，拒绝非回环或畸形 URL', () => {
+    expect(extractLiveDashboardUrl({ dashboard: 'http://127.0.0.1:49123/' })).toBe('http://127.0.0.1:49123')
+    expect(extractLiveDashboardUrl({ dashboard: 'http://localhost:4890' })).toBe('http://localhost:4890')
+    expect(extractLiveDashboardUrl({ dashboard: 'https://evil.example:4890' })).toBeNull()
+    expect(extractLiveDashboardUrl({ dashboard: 'javascript:alert(1)' })).toBeNull()
+    expect(extractLiveDashboardUrl(null)).toBeNull()
   })
 })

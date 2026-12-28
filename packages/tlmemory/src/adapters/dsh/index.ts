@@ -15,6 +15,7 @@ import type { MemoryNodeV3, PageRecord } from '../../core/types.js'
 import {
   DaemonClient,
   ensureDaemon,
+  probeHealth,
   type EnsureDaemonOptions,
 } from '../../daemon/client.js'
 import {
@@ -188,41 +189,91 @@ export function applyDshAdapter(
       new DaemonClient({ baseUrl: conn.baseUrl, token: conn.token, fetchImpl }))
 
   let disposed = false
+  let connEpoch = 0
   let currentConn: { baseUrl: string; token: string } | null = null
   let currentClient: DaemonClient | null = null
   let inflightConn: Promise<{ baseUrl: string; token: string } | null> | null = null
 
-  const getDaemonConn = async (): Promise<{ baseUrl: string; token: string } | null> => {
+  const invalidateDaemonConn = (expectedBaseUrl?: string): void => {
+    if (expectedBaseUrl && currentConn && currentConn.baseUrl !== expectedBaseUrl) return
+    connEpoch += 1
+    currentConn = null
+    currentClient = null
+    inflightConn = null
+  }
+
+  const buildRecoveringClient = (conn: { baseUrl: string; token: string }): DaemonClient => {
+    const rawClient = clientFactory(conn)
+    const origRequest = rawClient.request.bind(rawClient)
+    const boundBaseUrl = conn.baseUrl
+    let retried = false
+    rawClient.request = async <T>(
+      method: string,
+      route: string,
+      body?: unknown,
+      reqOpts?: { timeoutMs?: number },
+    ) => {
+      const res = await origRequest<T>(method, route, body, reqOpts)
+      if ((res.status === 0 || res.status === 401) && !retried && !disposed) {
+        retried = true
+        invalidateDaemonConn(boundBaseUrl)
+        const freshConn = await getDaemonConn({ verifyHealth: true })
+        if (freshConn && (freshConn.baseUrl !== boundBaseUrl || freshConn.token !== conn.token)) {
+          const freshClient = clientFactory(freshConn)
+          return freshClient.request<T>(method, route, body, reqOpts)
+        }
+      }
+      return res
+    }
+    return rawClient
+  }
+
+  const getDaemonConn = async (
+    connOpts: { verifyHealth?: boolean } = {},
+  ): Promise<{ baseUrl: string; token: string } | null> => {
     if (disposed) return null
-    if (currentConn) return currentConn
+    if (currentConn) {
+      if (connOpts.verifyHealth) {
+        const healthy = await probeHealth(currentConn.baseUrl, 500, fetchImpl).catch(() => false)
+        if (!healthy) {
+          invalidateDaemonConn(currentConn.baseUrl)
+        } else {
+          return currentConn
+        }
+      } else {
+        return currentConn
+      }
+    }
     if (inflightConn) return inflightConn
 
+    const epochAtStart = connEpoch
     const cfgNow = readConfig()
-    inflightConn = ensureFn({
+    const promise = ensureFn({
       homeDir,
       daemonScript,
       port: cfgNow.serverPort ?? v3Cfg.serverPort,
       dbPath: resolveDbPath(cfgNow) ?? v3Cfg.dbPath,
     })
       .then((conn) => {
-        inflightConn = null
-        if (disposed || !conn) return null
+        if (inflightConn === promise) inflightConn = null
+        if (disposed || epochAtStart !== connEpoch || !conn) return null
         currentConn = conn
-        currentClient = clientFactory(conn)
+        currentClient = buildRecoveringClient(conn)
         return conn
       })
       .catch(() => {
-        inflightConn = null
+        if (inflightConn === promise) inflightConn = null
         return null
       })
 
-    return inflightConn
+    inflightConn = promise
+    return promise
   }
 
   const getClient = async (): Promise<DaemonClient | null> => {
     const conn = await getDaemonConn()
     if (!conn) return null
-    if (!currentClient) currentClient = clientFactory(conn)
+    if (!currentClient) currentClient = buildRecoveringClient(conn)
     return currentClient
   }
 
@@ -332,6 +383,7 @@ export function applyDshAdapter(
   const disposeProxy = registerDshProxyRoutes(ctx, {
     homeDir,
     getDaemonConn,
+    invalidateDaemonConn,
     readAuthToken: opts.readAuthToken ?? (() => readHostAuthToken(homeDir)),
     getDashboardPort: () => readConfig().serverPort ?? v3Cfg.serverPort,
     fetchImpl,

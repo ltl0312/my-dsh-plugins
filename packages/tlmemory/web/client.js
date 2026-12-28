@@ -94,9 +94,6 @@ window.__ModuleLoader__.load({
       ].join(", ");
       var PROBE_TIMEOUT_MS = 2500;
       var PROBE_INTERVAL_MS = 15e3;
-      function dashboardUrl(origin = DASHBOARD_ORIGIN) {
-        return `${origin.replace(/\/+$/, "")}/`;
-      }
       var defaultHealthFetcher = (url, init) => fetch(url, init);
       async function probeDashboardHealth(origin = DASHBOARD_ORIGIN, timeoutMs = PROBE_TIMEOUT_MS, fetcher = defaultHealthFetcher) {
         const controller = new AbortController();
@@ -112,6 +109,14 @@ window.__ModuleLoader__.load({
       }
       var HOST_HEALTH_PATH = "/api/tlmemory/health";
       var HOST_PROXY_PREFIX = "/api/tlmemory/proxy";
+      function extractLiveDashboardUrl(payload) {
+        if (!payload || typeof payload !== "object") return null;
+        const raw = payload.dashboard;
+        if (typeof raw !== "string") return null;
+        const trimmed = raw.trim().replace(/\/+$/, "");
+        if (/^http:\/\/(127\.0\.0\.1|localhost):\d{1,5}$/.test(trimmed)) return trimmed;
+        return null;
+      }
       function buildProxyApiUrl(apiPath, params = {}) {
         const cleanPath = apiPath.startsWith("/api/") ? apiPath : `/api/${apiPath.replace(/^\/+/, "")}`;
         const qs = new URLSearchParams();
@@ -187,9 +192,6 @@ window.__ModuleLoader__.load({
         const detail = event.detail;
         return typeof detail === "string" && SIBLING_PANEL_NAMES.includes(detail);
       }
-      var THEME_MESSAGE_TYPE = "dsh-tlmemory:theme";
-      var THEME_CHANGE_MESSAGE_TYPE = "dsh-theme-change";
-      var READY_MESSAGE_TYPE = "dsh-tlmemory:ready";
       var DARK_THEME_ATTRIBUTE = "data-ds-dark-theme";
       var LIGHT_THEME_ATTRIBUTE = "data-ds-light-theme";
       var THEME_VALUE_ATTRIBUTES = ["data-theme", "data-dsw-theme"];
@@ -203,21 +205,6 @@ window.__ModuleLoader__.load({
       var THEME_MEDIA_QUERY = "(prefers-color-scheme: dark)";
       var THEME_CLASS_DARK = "dark";
       var THEME_CLASS_LIGHT = "light";
-      function legacyThemeMessage(mode) {
-        return { type: THEME_MESSAGE_TYPE, mode };
-      }
-      function themeMessage(mode) {
-        return { type: THEME_CHANGE_MESSAGE_TYPE, theme: mode };
-      }
-      function parseDashboardMessage(data) {
-        if (typeof data !== "object" || data === null) return void 0;
-        const type = data.type;
-        if (type !== READY_MESSAGE_TYPE) return void 0;
-        return { type };
-      }
-      function isDashboardOrigin(origin, expected = DASHBOARD_ORIGIN) {
-        return origin === expected.replace(/\/+$/, "");
-      }
     
       // src/client/sidebar-entry.ts
       var ENTRY_ICON = '<svg viewBox="0 0 16 16" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="8" cy="3.9" rx="5.2" ry="2.15"/><path d="M2.8 3.9v8.2c0 1.19 2.33 2.15 5.2 2.15s5.2-0.96 5.2-2.15V3.9"/><path d="M2.8 8c0 1.19 2.33 2.15 5.2 2.15s5.2-0.96 5.2-2.15"/></svg>';
@@ -465,15 +452,6 @@ window.__ModuleLoader__.load({
           doc.documentElement.removeAttribute(ACTIVE_ATTRIBUTE);
           disposeContainer();
         };
-      }
-    
-      // src/client/frame.ts
-      var TRANSPARENT_BACKGROUND = "transparent";
-      function applyFrameTransparency(frame) {
-        frame.setAttribute("allowtransparency", "true");
-        frame.setAttribute("background", TRANSPARENT_BACKGROUND);
-        frame.style.background = TRANSPARENT_BACKGROUND;
-        frame.style.backgroundColor = TRANSPARENT_BACKGROUND;
       }
     
       // src/client/theme.ts
@@ -1729,74 +1707,39 @@ window.__ModuleLoader__.load({
       function MemoryDashboardPanel(props) {
         const { state } = props;
         const [health, setHealth] = import_react2.default.useState("probing");
-        const [frameLoaded, setFrameLoaded] = import_react2.default.useState(false);
         const [reloadNonce, setReloadNonce] = import_react2.default.useState(0);
-        const [activeTab, setActiveTab] = import_react2.default.useState("board");
+        const [activeTab, setActiveTab] = import_react2.default.useState("nodes");
         const [bucket, setBucket] = import_react2.default.useState("all");
+        const [nodesData, setNodesData] = import_react2.default.useState([]);
         const [pagesData, setPagesData] = import_react2.default.useState([]);
         const [costData, setCostData] = import_react2.default.useState(null);
         const [statusData, setStatusData] = import_react2.default.useState(null);
+        const [liveDashboardUrl, setLiveDashboardUrl] = import_react2.default.useState(null);
         const [subviewError, setSubviewError] = import_react2.default.useState(null);
         const [subviewLoading, setSubviewLoading] = import_react2.default.useState(false);
         const [forceOpen, setForceOpen] = import_react2.default.useState(false);
         const healthRef = import_react2.default.useRef("probing");
-        const frameRef = import_react2.default.useRef(null);
         const theme = useThemeMode();
-        const themeRef = import_react2.default.useRef(theme);
         import_react2.default.useEffect(() => {
           healthRef.current = health;
         }, [health]);
-        import_react2.default.useEffect(() => {
-          themeRef.current = theme;
-        }, [theme]);
-        const pushTheme = import_react2.default.useCallback(() => {
-          const target = frameRef.current?.contentWindow;
-          if (target === null || target === void 0) return;
-          try {
-            target.postMessage(themeMessage(themeRef.current), DASHBOARD_ORIGIN);
-            target.postMessage(legacyThemeMessage(themeRef.current), DASHBOARD_ORIGIN);
-          } catch {
-          }
-        }, []);
-        import_react2.default.useEffect(() => {
-          const frame = frameRef.current;
-          if (frame === null || frame === void 0) return;
-          applyFrameTransparency(frame);
-        }, [reloadNonce]);
-        import_react2.default.useEffect(() => {
-          if (frameLoaded) pushTheme();
-        }, [frameLoaded, theme, pushTheme]);
-        import_react2.default.useEffect(() => {
-          if (typeof window === "undefined") return void 0;
-          const onMessage = (event) => {
-            if (!isDashboardOrigin(event.origin)) return;
-            if (parseDashboardMessage(event.data) === void 0) return;
-            pushTheme();
-          };
-          window.addEventListener("message", onMessage);
-          return () => {
-            window.removeEventListener("message", onMessage);
-          };
-        }, [pushTheme]);
         const applyHealth = import_react2.default.useCallback((ok) => {
-          const wasOffline = healthRef.current === "offline";
           const next = ok ? "online" : "offline";
           healthRef.current = next;
           setHealth(next);
-          if (!ok) {
-            setFrameLoaded(false);
-            return;
-          }
-          setForceOpen(false);
-          if (wasOffline) {
-            setFrameLoaded(false);
-            setReloadNonce((value) => value + 1);
-          }
+          if (ok) setForceOpen(false);
         }, []);
         const probe = import_react2.default.useCallback(() => {
           void probePanelHealth(DASHBOARD_ORIGIN).then((ok) => {
             applyHealth(ok);
           });
+          if (typeof fetch === "function") {
+            void fetch(HOST_HEALTH_PATH).then(async (res) => res.ok ? await res.json() : null).then((json) => {
+              const url = extractLiveDashboardUrl(json);
+              if (url) setLiveDashboardUrl(url);
+            }).catch(() => {
+            });
+          }
         }, [applyHealth]);
         import_react2.default.useEffect(() => {
           probe();
@@ -1812,7 +1755,6 @@ window.__ModuleLoader__.load({
           [probe, state]
         );
         const retry = () => {
-          setFrameLoaded(false);
           setReloadNonce((value) => value + 1);
           probe();
         };
@@ -1822,13 +1764,15 @@ window.__ModuleLoader__.load({
           setSubviewLoading(true);
           setSubviewError(null);
           const visibility = bucket === "all" ? void 0 : bucket;
-          const targetUrl = activeTab === "pages" ? buildProxyApiUrl("/api/pages", { visibility }) : activeTab === "cost" ? buildProxyApiUrl("/api/cost") : buildProxyApiUrl("/api/status");
+          const targetUrl = activeTab === "nodes" ? buildProxyApiUrl("/api/nodes", { visibility, leavesOnly: true }) : activeTab === "pages" ? buildProxyApiUrl("/api/pages", { visibility }) : activeTab === "cost" ? buildProxyApiUrl("/api/cost") : buildProxyApiUrl("/api/status");
           void fetch(targetUrl).then(async (res) => {
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
             return await res.json();
           }).then((json) => {
             if (cancelled) return;
-            if (activeTab === "pages") {
+            if (activeTab === "nodes") {
+              setNodesData(Array.isArray(json.data) ? json.data : []);
+            } else if (activeTab === "pages") {
               setPagesData(Array.isArray(json.data) ? json.data : []);
             } else if (activeTab === "cost") {
               setCostData(json);
@@ -1843,7 +1787,7 @@ window.__ModuleLoader__.load({
           return () => {
             cancelled = true;
           };
-        }, [activeTab, bucket]);
+        }, [activeTab, bucket, reloadNonce]);
         const exportCsv = () => {
           if (typeof document === "undefined") return;
           const link = document.createElement("a");
@@ -1930,8 +1874,8 @@ window.__ModuleLoader__.load({
           import_react2.default.createElement(
             "div",
             { className: "tlmemory-toolbar", "data-dsh-part": "panel-toolbar" },
-            ["board", "pages", "cost", "status"].map((tab) => {
-              const label = tab === "board" ? "\u770B\u677F" : tab === "pages" ? "\u77E5\u8BC6\u9875" : tab === "cost" ? "\u6210\u672C" : "\u72B6\u6001";
+            ["nodes", "pages", "cost", "status", "board"].map((tab) => {
+              const label = tab === "nodes" ? "\u8BB0\u5FC6\u5E93" : tab === "pages" ? "\u77E5\u8BC6\u9875" : tab === "cost" ? "\u6210\u672C" : tab === "status" ? "\u72B6\u6001" : "\u72EC\u7ACB\u770B\u677F";
               return import_react2.default.createElement(
                 "button",
                 {
@@ -1977,19 +1921,69 @@ window.__ModuleLoader__.load({
           import_react2.default.createElement(
             "div",
             { className: "tlmemory-body" },
-            activeTab === "board" ? import_react2.default.createElement("iframe", {
-              key: `${reloadNonce}-${bucket}`,
-              ref: frameRef,
-              className: "tlmemory-frame",
-              src: `${dashboardUrl(DASHBOARD_ORIGIN)}${bucket === "all" ? "" : `?visibility=${bucket}`}`,
-              title: DASHBOARD_LABEL,
-              onLoad: () => {
-                setFrameLoaded(true);
-              }
-            }) : import_react2.default.createElement(
+            activeTab === "board" ? import_react2.default.createElement(
+              "div",
+              { className: "tlmemory-subview", "data-tab": "board" },
+              import_react2.default.createElement(
+                "div",
+                { className: "tlmemory-subview-card" },
+                import_react2.default.createElement("strong", null, "\u72EC\u7ACB\u770B\u677F\u9700\u8981\u672C\u5730 Bearer Token \u63E1\u624B"),
+                import_react2.default.createElement(
+                  "p",
+                  null,
+                  `\u5B88\u62A4\u8FDB\u7A0B\u5730\u5740\uFF1A${liveDashboardUrl ?? "\u672A\u68C0\u6D4B\u5230\u5728\u7EBF\u5B88\u62A4\u8FDB\u7A0B\uFF08\u7531 " + HOST_HEALTH_PATH + " \u52A8\u6001\u53D1\u73B0\uFF09"}`
+                ),
+                import_react2.default.createElement(
+                  "p",
+                  null,
+                  "\u4E3A\u9632\u6B62\u4EE4\u724C\u6CC4\u9732\uFF0CDSH \u5BBF\u4E3B\u9875\u9762\u4E0D\u518D\u76F4\u63A5\u5185\u5D4C\u672A\u9274\u6743\u7684\u56DE\u73AF iframe\u3002\u65E5\u5E38\u6D4F\u89C8\u4E0E\u7B5B\u9009\u8BF7\u4F7F\u7528\u4E0A\u65B9\u300C\u8BB0\u5FC6\u5E93 / \u77E5\u8BC6\u9875 / \u6210\u672C / \u72B6\u6001\u300D\u9875\u7B7E\uFF08\u5747\u7ECF\u5BBF\u4E3B\u540C\u6E90\u4EE3\u7406\u81EA\u52A8\u6CE8\u5165\u4EE4\u724C\uFF09\u3002"
+                ),
+                import_react2.default.createElement(
+                  "p",
+                  null,
+                  "\u5982\u9700\u8BBF\u95EE\u5B8C\u6574\u72EC\u7ACB\u770B\u677F\uFF0C\u8BF7\u4ECE\u672C\u673A ~/.tlmemory/auth.token \u8BFB\u53D6\u4EE4\u724C\u540E\uFF0C\u901A\u8FC7\u6D4F\u89C8\u5668\u6269\u5C55\u6216\u672C\u5730\u4EE3\u7406\u643A\u5E26 Authorization: Bearer <token> \u6253\u5F00\u4E0A\u8FF0\u5730\u5740\u3002"
+                ),
+                import_react2.default.createElement(
+                  "div",
+                  { className: "tlmemory-overlay-actions" },
+                  import_react2.default.createElement(
+                    "button",
+                    {
+                      type: "button",
+                      className: "tlmemory-retry",
+                      onClick: () => {
+                        setActiveTab("nodes");
+                      }
+                    },
+                    "\u8FD4\u56DE\u8BB0\u5FC6\u5E93"
+                  ),
+                  import_react2.default.createElement(
+                    "button",
+                    { type: "button", className: "tlmemory-retry", onClick: retry },
+                    "\u91CD\u65B0\u63A2\u6D4B\u7AEF\u53E3"
+                  )
+                )
+              )
+            ) : import_react2.default.createElement(
               "div",
               { className: "tlmemory-subview", "data-tab": activeTab },
-              subviewLoading ? import_react2.default.createElement("span", null, "\u52A0\u8F7D\u4E2D\u2026") : subviewError ? import_react2.default.createElement("span", null, `\u52A0\u8F7D\u5931\u8D25\uFF1A${subviewError}`) : activeTab === "pages" ? import_react2.default.createElement(
+              subviewLoading ? import_react2.default.createElement("span", null, "\u52A0\u8F7D\u4E2D\u2026") : subviewError ? import_react2.default.createElement("span", null, `\u52A0\u8F7D\u5931\u8D25\uFF1A${subviewError}`) : activeTab === "nodes" ? import_react2.default.createElement(
+                "div",
+                { className: "tlmemory-subview-list" },
+                nodesData.length === 0 ? import_react2.default.createElement("span", null, "\u6682\u65E0\u8BB0\u5FC6\u6761\u76EE") : nodesData.map(
+                  (node, idx) => import_react2.default.createElement(
+                    "div",
+                    { key: String(node.id ?? idx), className: "tlmemory-subview-card" },
+                    import_react2.default.createElement("strong", null, String(node.name ?? node.title ?? "\u672A\u547D\u540D")),
+                    import_react2.default.createElement("div", null, String(node.content ?? "")),
+                    import_react2.default.createElement(
+                      "div",
+                      null,
+                      `${String(node.bank_id ?? node.tree_type ?? "")} \xB7 ${String(node.scope ?? "")} \xB7 ${String(node.status ?? "")}`
+                    )
+                  )
+                )
+              ) : activeTab === "pages" ? import_react2.default.createElement(
                 "div",
                 { className: "tlmemory-subview-list" },
                 pagesData.length === 0 ? import_react2.default.createElement("span", null, "\u6682\u65E0\u77E5\u8BC6\u9875") : pagesData.map(

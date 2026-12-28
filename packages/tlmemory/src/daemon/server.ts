@@ -1167,6 +1167,10 @@ export class DaemonServer {
         const filter: ListPagesFilter = {}
         const bankId = url.searchParams.get('bankId')?.trim()
         if (bankId) filter.bankId = bankId
+        const visibility = url.searchParams.get('visibility')?.trim()
+        if (visibility && VALID_VISIBILITIES.has(visibility)) {
+          filter.visibility = visibility as MemoryVisibility
+        }
         const scope = url.searchParams.get('scope')?.trim()
         if (scope && VALID_PARTITIONS.has(scope)) filter.scope = scope as MemoryPartition
         const partitions = parseCsvParam(url.searchParams.get('partitions'))

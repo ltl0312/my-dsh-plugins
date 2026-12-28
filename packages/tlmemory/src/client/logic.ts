@@ -169,8 +169,18 @@ export const HOST_PROXY_PREFIX = '/api/tlmemory/proxy'
 /** 看板桶筛选模式：全部 / 当前工作区 / 全局共享 */
 export type BucketFilter = 'all' | 'workspace' | 'global'
 
-/** 面板页签：看板 / 知识页 / 成本 / 状态 */
-export type PanelTab = 'board' | 'pages' | 'cost' | 'status'
+/** 面板页签：记忆库（默认，走同源代理）/ 知识页 / 成本 / 状态 / 独立看板 */
+export type PanelTab = 'nodes' | 'pages' | 'cost' | 'status' | 'board'
+
+/** 从宿主同源健康探针 JSON 中安全提取回环看板地址（避免硬编码 4890） */
+export function extractLiveDashboardUrl(payload: unknown): string | null {
+  if (!payload || typeof payload !== 'object') return null
+  const raw = (payload as { dashboard?: unknown }).dashboard
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim().replace(/\/+$/, '')
+  if (/^http:\/\/(127\.0\.0\.1|localhost):\d{1,5}$/.test(trimmed)) return trimmed
+  return null
+}
 
 /** 构造经宿主同源代理访问 daemon API 的相对路径（严禁携带 token） */
 export function buildProxyApiUrl(
