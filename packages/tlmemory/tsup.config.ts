@@ -56,4 +56,17 @@ export default defineConfig([
       js: '#!/usr/bin/env node',
     },
   },
+  {
+    entry: {
+      'migrate-core': 'src/core/migrate-runtime.ts',
+    },
+    format: ['esm'],
+    dts: false,
+    clean: false,
+    splitting: false,
+    sourcemap: true,
+    target: 'node22',
+    removeNodeProtocol: false,
+    external: ['ws'],
+  },
 ])
