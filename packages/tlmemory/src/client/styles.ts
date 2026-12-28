@@ -364,6 +364,58 @@ html[${ACTIVE_ATTRIBUTE}]:not([data-dsh-taskboard-active]):not([data-dsh-ssh-act
   to { transform: rotate(360deg); }
 }
 
+/* v3 扩展工具条：桶筛选 / CSV 导出 / 知识页・成本・状态页签（严格左对齐，守住右上安全区） */
+.tlmemory-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: none;
+  padding-right: 48px;
+}
+
+.tlmemory-tab,
+.tlmemory-filter-btn,
+.tlmemory-export-btn {
+  padding: 4px 10px;
+  border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.28));
+  border-radius: 8px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary, inherit);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.tlmemory-tab[data-active='true'],
+.tlmemory-filter-btn[data-active='true'] {
+  background: var(--dsw-alias-interactive-bg-active, var(--dsw-alias-interactive-bg-hover));
+  color: var(--dsw-alias-label-primary, inherit);
+  font-weight: 600;
+}
+
+.tlmemory-subview {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.24));
+  border-radius: 10px;
+  background: var(--dsw-alias-bg-base, transparent);
+  font-size: 13px;
+}
+
+.tlmemory-subview-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tlmemory-subview-card {
+  padding: 10px 12px;
+  border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.22));
+  border-radius: 8px;
+}
+
 /* 触屏尺寸：入口与回退按钮抬到 44px 可点区。 */
 @media (max-width: 768px) {
   [${ENTRY_ATTRIBUTE}] {

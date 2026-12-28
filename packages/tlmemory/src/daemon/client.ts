@@ -52,6 +52,7 @@ export interface EnsureDaemonOptions {
   waitMs?: number
   leaseTtlMs?: number
   spawnFn?: typeof spawn
+  env?: NodeJS.ProcessEnv
 }
 
 export function daemonInfoPath(homeDir?: string): string {
@@ -157,7 +158,7 @@ export async function probeHealth(
 function resolveDefaultDaemonScript(): string | null {
   const currentDir =
     typeof __dirname !== 'undefined' ? __dirname : path.dirname(fileURLToPath(import.meta.url))
-  for (const name of ['main.js', 'main.cjs', 'main.mjs']) {
+  for (const name of ['daemon.js', 'daemon.cjs', 'main.js', 'main.cjs', 'main.mjs']) {
     const candidate = path.join(currentDir, name)
     if (fs.existsSync(candidate)) return candidate
   }
@@ -224,11 +225,15 @@ export async function ensureDaemon(
             if (opts.dbPath) {
               args.push('--db', opts.dbPath)
             }
+            const baseEnv = opts.env ?? process.env
+            const spawnEnv = process.versions.electron
+              ? { ...baseEnv, ELECTRON_RUN_AS_NODE: '1' }
+              : baseEnv
             const child = spawnFn(process.execPath, args, {
               detached: true,
               stdio: 'ignore',
               windowsHide: true,
-              env: process.env,
+              env: spawnEnv,
             })
             child.on('error', () => {})
             child.unref()

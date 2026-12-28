@@ -111,6 +111,20 @@ window.__ModuleLoader__.load({
         }
       }
       var HOST_HEALTH_PATH = "/api/tlmemory/health";
+      var HOST_PROXY_PREFIX = "/api/tlmemory/proxy";
+      function buildProxyApiUrl(apiPath, params = {}) {
+        const cleanPath = apiPath.startsWith("/api/") ? apiPath : `/api/${apiPath.replace(/^\/+/, "")}`;
+        const qs = new URLSearchParams();
+        for (const [k, v] of Object.entries(params)) {
+          if (v !== void 0 && v !== "") qs.set(k, String(v));
+        }
+        const suffix = qs.toString() ? `?${qs.toString()}` : "";
+        return `${HOST_PROXY_PREFIX}${cleanPath}${suffix}`;
+      }
+      function buildCsvExportUrl(bucket) {
+        const visibility = bucket === "all" ? void 0 : bucket;
+        return buildProxyApiUrl("/api/nodes", { format: "csv", visibility });
+      }
       async function probeHostHealth(timeoutMs = PROBE_TIMEOUT_MS, fetcher = defaultHealthFetcher) {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -875,6 +889,58 @@ window.__ModuleLoader__.load({
     
     @keyframes tlmemory-spin {
       to { transform: rotate(360deg); }
+    }
+    
+    /* v3 \u6269\u5C55\u5DE5\u5177\u6761\uFF1A\u6876\u7B5B\u9009 / CSV \u5BFC\u51FA / \u77E5\u8BC6\u9875\u30FB\u6210\u672C\u30FB\u72B6\u6001\u9875\u7B7E\uFF08\u4E25\u683C\u5DE6\u5BF9\u9F50\uFF0C\u5B88\u4F4F\u53F3\u4E0A\u5B89\u5168\u533A\uFF09 */
+    .tlmemory-toolbar {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      flex: none;
+      padding-right: 48px;
+    }
+    
+    .tlmemory-tab,
+    .tlmemory-filter-btn,
+    .tlmemory-export-btn {
+      padding: 4px 10px;
+      border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.28));
+      border-radius: 8px;
+      background: transparent;
+      color: var(--dsw-alias-label-secondary, inherit);
+      font-size: 12px;
+      cursor: pointer;
+    }
+    
+    .tlmemory-tab[data-active='true'],
+    .tlmemory-filter-btn[data-active='true'] {
+      background: var(--dsw-alias-interactive-bg-active, var(--dsw-alias-interactive-bg-hover));
+      color: var(--dsw-alias-label-primary, inherit);
+      font-weight: 600;
+    }
+    
+    .tlmemory-subview {
+      flex: 1;
+      min-height: 0;
+      overflow: auto;
+      padding: 12px;
+      border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.24));
+      border-radius: 10px;
+      background: var(--dsw-alias-bg-base, transparent);
+      font-size: 13px;
+    }
+    
+    .tlmemory-subview-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    
+    .tlmemory-subview-card {
+      padding: 10px 12px;
+      border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.22));
+      border-radius: 8px;
     }
     
     /* \u89E6\u5C4F\u5C3A\u5BF8\uFF1A\u5165\u53E3\u4E0E\u56DE\u9000\u6309\u94AE\u62AC\u5230 44px \u53EF\u70B9\u533A\u3002 */
@@ -1665,6 +1731,13 @@ window.__ModuleLoader__.load({
         const [health, setHealth] = import_react2.default.useState("probing");
         const [frameLoaded, setFrameLoaded] = import_react2.default.useState(false);
         const [reloadNonce, setReloadNonce] = import_react2.default.useState(0);
+        const [activeTab, setActiveTab] = import_react2.default.useState("board");
+        const [bucket, setBucket] = import_react2.default.useState("all");
+        const [pagesData, setPagesData] = import_react2.default.useState([]);
+        const [costData, setCostData] = import_react2.default.useState(null);
+        const [statusData, setStatusData] = import_react2.default.useState(null);
+        const [subviewError, setSubviewError] = import_react2.default.useState(null);
+        const [subviewLoading, setSubviewLoading] = import_react2.default.useState(false);
         const [forceOpen, setForceOpen] = import_react2.default.useState(false);
         const healthRef = import_react2.default.useRef("probing");
         const frameRef = import_react2.default.useRef(null);
@@ -1742,6 +1815,41 @@ window.__ModuleLoader__.load({
           setFrameLoaded(false);
           setReloadNonce((value) => value + 1);
           probe();
+        };
+        import_react2.default.useEffect(() => {
+          if (activeTab === "board" || typeof fetch !== "function") return void 0;
+          let cancelled = false;
+          setSubviewLoading(true);
+          setSubviewError(null);
+          const visibility = bucket === "all" ? void 0 : bucket;
+          const targetUrl = activeTab === "pages" ? buildProxyApiUrl("/api/pages", { visibility }) : activeTab === "cost" ? buildProxyApiUrl("/api/cost") : buildProxyApiUrl("/api/status");
+          void fetch(targetUrl).then(async (res) => {
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            return await res.json();
+          }).then((json) => {
+            if (cancelled) return;
+            if (activeTab === "pages") {
+              setPagesData(Array.isArray(json.data) ? json.data : []);
+            } else if (activeTab === "cost") {
+              setCostData(json);
+            } else {
+              setStatusData(json);
+            }
+          }).catch((err) => {
+            if (!cancelled) setSubviewError(err instanceof Error ? err.message : String(err));
+          }).finally(() => {
+            if (!cancelled) setSubviewLoading(false);
+          });
+          return () => {
+            cancelled = true;
+          };
+        }, [activeTab, bucket]);
+        const exportCsv = () => {
+          if (typeof document === "undefined") return;
+          const link = document.createElement("a");
+          link.href = buildCsvExportUrl(bucket);
+          link.download = `tlmemory-${bucket}.csv`;
+          link.click();
         };
         const dismissCard = () => {
           setForceOpen(true);
@@ -1821,19 +1929,79 @@ window.__ModuleLoader__.load({
           ),
           import_react2.default.createElement(
             "div",
+            { className: "tlmemory-toolbar", "data-dsh-part": "panel-toolbar" },
+            ["board", "pages", "cost", "status"].map((tab) => {
+              const label = tab === "board" ? "\u770B\u677F" : tab === "pages" ? "\u77E5\u8BC6\u9875" : tab === "cost" ? "\u6210\u672C" : "\u72B6\u6001";
+              return import_react2.default.createElement(
+                "button",
+                {
+                  key: tab,
+                  type: "button",
+                  className: "tlmemory-tab",
+                  "data-active": activeTab === tab ? "true" : "false",
+                  onClick: () => {
+                    setActiveTab(tab);
+                  }
+                },
+                label
+              );
+            }),
+            ["all", "workspace", "global"].map((item) => {
+              const label = item === "all" ? "\u5168\u90E8" : item === "workspace" ? "\u5DE5\u4F5C\u533A" : "\u5168\u5C40\u5171\u4EAB";
+              return import_react2.default.createElement(
+                "button",
+                {
+                  key: item,
+                  type: "button",
+                  className: "tlmemory-filter-btn",
+                  "data-active": bucket === item ? "true" : "false",
+                  onClick: () => {
+                    setBucket(item);
+                  }
+                },
+                label
+              );
+            }),
+            import_react2.default.createElement(
+              "button",
+              {
+                type: "button",
+                className: "tlmemory-export-btn",
+                "data-dsh-part": "csv-export",
+                title: `\u901A\u8FC7\u540C\u6E90\u4EE3\u7406 ${HOST_PROXY_PREFIX} \u5BFC\u51FA CSV`,
+                onClick: exportCsv
+              },
+              "\u5BFC\u51FA CSV"
+            )
+          ),
+          import_react2.default.createElement(
+            "div",
             { className: "tlmemory-body" },
-            // 透明底：iframe 自身不铺底色（透明属性在 effect 里经 ref 落到真实元素上，
-            // 不依赖 React 对不同版本的遗留属性白名单），宿主背景得以穿透到看板之下。
-            import_react2.default.createElement("iframe", {
-              key: reloadNonce,
+            activeTab === "board" ? import_react2.default.createElement("iframe", {
+              key: `${reloadNonce}-${bucket}`,
               ref: frameRef,
               className: "tlmemory-frame",
-              src: dashboardUrl(DASHBOARD_ORIGIN),
+              src: `${dashboardUrl(DASHBOARD_ORIGIN)}${bucket === "all" ? "" : `?visibility=${bucket}`}`,
               title: DASHBOARD_LABEL,
               onLoad: () => {
                 setFrameLoaded(true);
               }
-            }),
+            }) : import_react2.default.createElement(
+              "div",
+              { className: "tlmemory-subview", "data-tab": activeTab },
+              subviewLoading ? import_react2.default.createElement("span", null, "\u52A0\u8F7D\u4E2D\u2026") : subviewError ? import_react2.default.createElement("span", null, `\u52A0\u8F7D\u5931\u8D25\uFF1A${subviewError}`) : activeTab === "pages" ? import_react2.default.createElement(
+                "div",
+                { className: "tlmemory-subview-list" },
+                pagesData.length === 0 ? import_react2.default.createElement("span", null, "\u6682\u65E0\u77E5\u8BC6\u9875") : pagesData.map(
+                  (page, idx) => import_react2.default.createElement(
+                    "div",
+                    { key: String(page.id ?? idx), className: "tlmemory-subview-card" },
+                    import_react2.default.createElement("strong", null, String(page.title ?? page.slug ?? "\u672A\u547D\u540D")),
+                    import_react2.default.createElement("div", null, `${String(page.bank_id ?? "")} \xB7 ${String(page.scope ?? "")}`)
+                  )
+                )
+              ) : activeTab === "cost" ? import_react2.default.createElement("pre", null, JSON.stringify(costData ?? {}, null, 2)) : import_react2.default.createElement("pre", null, JSON.stringify(statusData ?? {}, null, 2))
+            ),
             overlay
           )
         );

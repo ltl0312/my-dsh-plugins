@@ -163,6 +163,35 @@ export async function probeDashboardHealth(
  */
 export const HOST_HEALTH_PATH = '/api/tlmemory/health'
 
+/** 宿主同源代理前缀：浏览器/webview 不持有原始 token，由宿主服务端注入 Bearer 头 */
+export const HOST_PROXY_PREFIX = '/api/tlmemory/proxy'
+
+/** 看板桶筛选模式：全部 / 当前工作区 / 全局共享 */
+export type BucketFilter = 'all' | 'workspace' | 'global'
+
+/** 面板页签：看板 / 知识页 / 成本 / 状态 */
+export type PanelTab = 'board' | 'pages' | 'cost' | 'status'
+
+/** 构造经宿主同源代理访问 daemon API 的相对路径（严禁携带 token） */
+export function buildProxyApiUrl(
+  apiPath: string,
+  params: Record<string, string | number | boolean | undefined> = {},
+): string {
+  const cleanPath = apiPath.startsWith('/api/') ? apiPath : `/api/${apiPath.replace(/^\/+/, '')}`
+  const qs = new URLSearchParams()
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== '') qs.set(k, String(v))
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  return `${HOST_PROXY_PREFIX}${cleanPath}${suffix}`
+}
+
+/** 构造 CSV 导出代理 URL（复用 daemon 的公式注入转义 CSV 导出端点） */
+export function buildCsvExportUrl(bucket: BucketFilter): string {
+  const visibility = bucket === 'all' ? undefined : bucket
+  return buildProxyApiUrl('/api/nodes', { format: 'csv', visibility })
+}
+
 /** 探测宿主同源活性端点（宿主自己的 server 提供，端口跟随宿主，天然同源） */
 export async function probeHostHealth(
   timeoutMs: number = PROBE_TIMEOUT_MS,

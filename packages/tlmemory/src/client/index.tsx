@@ -43,8 +43,13 @@ import {
   probeDashboardHealth,
   probePanelHealth,
   HOST_HEALTH_PATH,
+  HOST_PROXY_PREFIX,
+  buildCsvExportUrl,
+  buildProxyApiUrl,
   themeMessage,
+  type BucketFilter,
   type PanelState,
+  type PanelTab,
   type ThemeMode,
 } from './logic.js'
 import { ENTRY_ICON, mountSidebarEntry } from './sidebar-entry.js'
@@ -144,6 +149,13 @@ function MemoryDashboardPanel(props: { state: PanelState }): ReactElement {
   const [health, setHealth] = React.useState<Health>('probing')
   const [frameLoaded, setFrameLoaded] = React.useState(false)
   const [reloadNonce, setReloadNonce] = React.useState(0)
+  const [activeTab, setActiveTab] = React.useState<PanelTab>('board')
+  const [bucket, setBucket] = React.useState<BucketFilter>('all')
+  const [pagesData, setPagesData] = React.useState<Array<Record<string, unknown>>>([])
+  const [costData, setCostData] = React.useState<Record<string, unknown> | null>(null)
+  const [statusData, setStatusData] = React.useState<Record<string, unknown> | null>(null)
+  const [subviewError, setSubviewError] = React.useState<string | null>(null)
+  const [subviewLoading, setSubviewLoading] = React.useState(false)
   /**
    * 用户收起了离线提示卡。
    *
@@ -262,6 +274,54 @@ function MemoryDashboardPanel(props: { state: PanelState }): ReactElement {
     probe()
   }
 
+  // 加载 v3 扩展视图数据：全部经宿主同源代理 /api/tlmemory/proxy/*，浏览器端永不持有 token。
+  React.useEffect(() => {
+    if (activeTab === 'board' || typeof fetch !== 'function') return undefined
+    let cancelled = false
+    setSubviewLoading(true)
+    setSubviewError(null)
+    const visibility = bucket === 'all' ? undefined : bucket
+    const targetUrl =
+      activeTab === 'pages'
+        ? buildProxyApiUrl('/api/pages', { visibility })
+        : activeTab === 'cost'
+          ? buildProxyApiUrl('/api/cost')
+          : buildProxyApiUrl('/api/status')
+
+    void fetch(targetUrl)
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        return (await res.json()) as Record<string, unknown>
+      })
+      .then((json) => {
+        if (cancelled) return
+        if (activeTab === 'pages') {
+          setPagesData(Array.isArray(json.data) ? (json.data as Array<Record<string, unknown>>) : [])
+        } else if (activeTab === 'cost') {
+          setCostData(json)
+        } else {
+          setStatusData(json)
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) setSubviewError(err instanceof Error ? err.message : String(err))
+      })
+      .finally(() => {
+        if (!cancelled) setSubviewLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [activeTab, bucket])
+
+  const exportCsv = (): void => {
+    if (typeof document === 'undefined') return
+    const link = document.createElement('a')
+    link.href = buildCsvExportUrl(bucket)
+    link.download = `tlmemory-${bucket}.csv`
+    link.click()
+  }
+
   /**
    * 收起离线提示卡（`forceOpen` 为真）。
    *
@@ -355,19 +415,92 @@ function MemoryDashboardPanel(props: { state: PanelState }): ReactElement {
     ),
     React.createElement(
       'div',
-      { className: 'tlmemory-body' },
-      // 透明底：iframe 自身不铺底色（透明属性在 effect 里经 ref 落到真实元素上，
-      // 不依赖 React 对不同版本的遗留属性白名单），宿主背景得以穿透到看板之下。
-      React.createElement('iframe', {
-        key: reloadNonce,
-        ref: frameRef,
-        className: 'tlmemory-frame',
-        src: dashboardUrl(DASHBOARD_ORIGIN),
-        title: DASHBOARD_LABEL,
-        onLoad: () => {
-          setFrameLoaded(true)
-        },
+      { className: 'tlmemory-toolbar', 'data-dsh-part': 'panel-toolbar' },
+      (['board', 'pages', 'cost', 'status'] as const).map((tab) => {
+        const label =
+          tab === 'board' ? '看板' : tab === 'pages' ? '知识页' : tab === 'cost' ? '成本' : '状态'
+        return React.createElement(
+          'button',
+          {
+            key: tab,
+            type: 'button',
+            className: 'tlmemory-tab',
+            'data-active': activeTab === tab ? 'true' : 'false',
+            onClick: () => {
+              setActiveTab(tab)
+            },
+          },
+          label,
+        )
       }),
+      (['all', 'workspace', 'global'] as const).map((item) => {
+        const label = item === 'all' ? '全部' : item === 'workspace' ? '工作区' : '全局共享'
+        return React.createElement(
+          'button',
+          {
+            key: item,
+            type: 'button',
+            className: 'tlmemory-filter-btn',
+            'data-active': bucket === item ? 'true' : 'false',
+            onClick: () => {
+              setBucket(item)
+            },
+          },
+          label,
+        )
+      }),
+      React.createElement(
+        'button',
+        {
+          type: 'button',
+          className: 'tlmemory-export-btn',
+          'data-dsh-part': 'csv-export',
+          title: `通过同源代理 ${HOST_PROXY_PREFIX} 导出 CSV`,
+          onClick: exportCsv,
+        },
+        '导出 CSV',
+      ),
+    ),
+    React.createElement(
+      'div',
+      { className: 'tlmemory-body' },
+      activeTab === 'board'
+        ? React.createElement('iframe', {
+            key: `${reloadNonce}-${bucket}`,
+            ref: frameRef,
+            className: 'tlmemory-frame',
+            src: `${dashboardUrl(DASHBOARD_ORIGIN)}${bucket === 'all' ? '' : `?visibility=${bucket}`}`,
+            title: DASHBOARD_LABEL,
+            onLoad: () => {
+              setFrameLoaded(true)
+            },
+          })
+        : React.createElement(
+            'div',
+            { className: 'tlmemory-subview', 'data-tab': activeTab },
+            subviewLoading
+              ? React.createElement('span', null, '加载中…')
+              : subviewError
+                ? React.createElement('span', null, `加载失败：${subviewError}`)
+                : activeTab === 'pages'
+                  ? React.createElement(
+                      'div',
+                      { className: 'tlmemory-subview-list' },
+                      pagesData.length === 0
+                        ? React.createElement('span', null, '暂无知识页')
+                        : pagesData.map((page, idx) =>
+                            React.createElement(
+                              'div',
+                              { key: String(page.id ?? idx), className: 'tlmemory-subview-card' },
+                              React.createElement('strong', null, String(page.title ?? page.slug ?? '未命名')),
+                              React.createElement('div', null, `${String(page.bank_id ?? '')} · ${String(page.scope ?? '')}`),
+                            ),
+                          ),
+                    )
+                  : activeTab === 'cost'
+                    ? React.createElement('pre', null, JSON.stringify(costData ?? {}, null, 2))
+                    : React.createElement('pre', null, JSON.stringify(statusData ?? {}, null, 2)),
+          ),
       overlay,
     ),
   )
