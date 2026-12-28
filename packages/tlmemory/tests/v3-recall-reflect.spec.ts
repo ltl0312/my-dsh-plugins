@@ -621,4 +621,102 @@ describe('reflect', () => {
     expect(res.usedLlm).toBe(false)
     expect(res.fallback).toBe(false)
   })
+
+  it('excludes unrelated work pages that only match English stopwords or substring fragments', async () => {
+    const db = makeDb()
+    db.upsertPage({
+      bank_id: 'repo:stopword',
+      scope: 'work',
+      family: 'work',
+      slug: 'standard-policy',
+      title: 'The Standard Policy',
+      body: 'The standard applies because and only because teams did follow the rule.',
+      tags: ['standard', 'because'],
+    })
+    db.upsertPage({
+      bank_id: 'repo:stopword',
+      scope: 'work',
+      family: 'work',
+      slug: 'runtime-ports',
+      title: 'Runtime Ports',
+      body: 'The service listened on port 18765 with the sqlite driver.',
+      tags: ['port', 'driver'],
+    })
+
+    const complete = vi.fn().mockResolvedValue({
+      text: 'The service listened on port 18765 using the sqlite driver.',
+    })
+    const res = await reflect(
+      { db, llm: { complete } },
+      {
+        query: 'Which port and driver did the service use?',
+        bankId: 'repo:stopword',
+        harness: 'codex',
+      },
+    )
+
+    expect(res.pages.map((p) => p.slug)).toEqual(['runtime-ports'])
+    expect(res.sources.some((s) => s.slug === 'standard-policy')).toBe(false)
+    expect(complete).toHaveBeenCalledTimes(1)
+    expect(complete.mock.calls[0]![0].prompt).not.toContain('The Standard Policy')
+    expect(complete.mock.calls[0]![0].prompt).toContain('Runtime Ports')
+  })
+
+  it('oversamples inside runScopedHybridSearch so matching is_leaf = 0 directory rows never starve reflect leaf hits', async () => {
+    const db = makeDb()
+    const raw = (db as unknown as { db: { prepare: (sql: string) => { run: (...args: unknown[]) => unknown } } }).db
+    const now = Date.now()
+    // Seed 6 matching directory skeleton rows (is_leaf = 0) ahead of real leaves.
+    for (let i = 1; i <= 6; i += 1) {
+      raw
+        .prepare(
+          `INSERT INTO nodes (tree_type, parent_id, path, name, is_leaf, content, keywords, scope, char_id, visibility, family, reinforce_count, is_pinned, source, status, created_at, updated_at)
+           VALUES (?, NULL, ?, ?, 0, ?, ?, 'work', '', 'workspace', 'work', 5, 1, 'system', 'confirmed', ?, ?)`,
+        )
+        .run(
+          'repo:dir-starve',
+          `/work/dir-${i}/`,
+          `dir-starve-${i}`,
+          `starve-token directory skeleton ${i}`,
+          'starve-token',
+          now,
+          now,
+        )
+    }
+
+    for (let i = 1; i <= 5; i += 1) {
+      seedNode(db, {
+        extKey: `leaf-starve-${i}`,
+        bankId: 'repo:dir-starve',
+        scope: 'work',
+        family: 'work',
+        harness: 'dsh',
+        source: 'extractor',
+        name: `real-leaf-${i}`,
+        content: `starve-token real leaf decision value-${i}`,
+        keywords: ['starve-token'],
+      })
+    }
+
+    const res = await reflect(
+      { db },
+      {
+        query: 'starve-token',
+        bankId: 'repo:dir-starve',
+        harness: 'codex',
+        maxResults: 5,
+      },
+    )
+
+    expect(res.hits).toHaveLength(5)
+    expect(res.hits.every((h) => h.is_leaf === 1)).toBe(true)
+    expect(res.hits.map((h) => h.name).sort()).toEqual([
+      'real-leaf-1',
+      'real-leaf-2',
+      'real-leaf-3',
+      'real-leaf-4',
+      'real-leaf-5',
+    ])
+    expect(res.sources.filter((s) => s.kind === 'memory')).toHaveLength(5)
+  })
 })

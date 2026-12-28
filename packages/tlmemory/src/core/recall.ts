@@ -221,6 +221,9 @@ export async function runScopedHybridSearch(
 ): Promise<SearchResultV3[]> {
   if (opts.scopePolicy.partitions.length === 0) return []
   const searchFn = deps.searchFn ?? hybridSearch
+  // Oversample before filtering out is_leaf === 0 directory rows and excluded partitions
+  // so skeleton rows returned by memory_fts never starve real leaf hits in recall or reflect.
+  const oversample = Math.max(opts.limit * 3, 20)
 
   const baseSearchOpts: SearchOptionsV3 = {
     partitions: opts.scopePolicy.partitions,
@@ -229,7 +232,7 @@ export async function runScopedHybridSearch(
     family: opts.family,
     charId: opts.charId,
     harness: opts.originHarness,
-    limit: opts.limit,
+    limit: oversample,
     nowMs: opts.nowMs,
   }
 
