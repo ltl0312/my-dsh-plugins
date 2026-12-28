@@ -524,13 +524,44 @@ function toEpochMs(value) {
   return Number.isFinite(parsed) ? Math.trunc(parsed) : null
 }
 
+function parseJsonValue(raw) {
+  if (raw === null || raw === undefined) return null
+  if (typeof raw !== 'string') return raw
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  try {
+    return JSON.parse(trimmed)
+  } catch {
+    return trimmed
+  }
+}
+
+function isPlainNonEmptyObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length > 0
+}
+
 function isTruthyFlag(value) {
   return value === true || value === 1 || value === '1' || value === 'true'
+}
+
+function extractSupersededRef(meta) {
+  const dshObj =
+    meta.dsh_superseded && typeof meta.dsh_superseded === 'object' && !Array.isArray(meta.dsh_superseded)
+      ? meta.dsh_superseded
+      : null
+  const supObj =
+    meta.superseded && typeof meta.superseded === 'object' && !Array.isArray(meta.superseded)
+      ? meta.superseded
+      : null
+  return String(
+    dshObj?.by ?? supObj?.by ?? meta.dsh_superseded_by ?? meta.superseded_by ?? '',
+  ).trim()
 }
 
 function isSupersededRecord(row, meta) {
   if (row.status === 'superseded') return true
   if (isTruthyFlag(meta.dsh_superseded) || isTruthyFlag(meta.superseded)) return true
+  if (isPlainNonEmptyObject(meta.dsh_superseded) || isPlainNonEmptyObject(meta.superseded)) return true
   if (meta.status === 'superseded') return true
   for (const key of ['dsh_superseded_by', 'superseded_by', 'dsh_superseded_at', 'superseded_at', 'supersededAt']) {
     const v = meta[key]
@@ -813,18 +844,56 @@ function mapSourceRecordIds(rawJson, recordIdToNodeId, validNodeIds) {
   return { mapped, unmapped }
 }
 
-function tokenCostSignature(row) {
+function normalizeTokenCostRow(row, bankResolver) {
+  const ts = toEpochMs(row.ts) ?? 0
+  const kind = String(row.kind ?? row.layer ?? 'unknown').trim() || 'unknown'
+  const model = row.model ?? null
+  const provider = row.provider ?? null
+  const harness = row.harness ?? 'dsh'
+  const bankId = row.bank_id ? bankResolver.resolve(row.bank_id).bankId : null
+  const hasInputTokens = row.input_tokens !== undefined && row.input_tokens !== null && row.input_tokens !== ''
+  const hasInputChars = row.input_chars !== undefined && row.input_chars !== null && row.input_chars !== ''
+  const inTok = hasInputTokens
+    ? Math.max(0, Math.trunc(Number(row.input_tokens) || 0))
+    : hasInputChars
+      ? Math.max(0, Math.trunc(Number(row.input_chars) || 0))
+      : 0
+  const outTok = Math.max(0, Math.trunc(Number(row.output_tokens ?? 0) || 0))
+  const reasoningTok = Math.max(0, Math.trunc(Number(row.reasoning_tokens ?? 0) || 0))
+  const hasExplicitTotal = row.total_tokens !== undefined && row.total_tokens !== null && row.total_tokens !== ''
+  const totTok = hasExplicitTotal
+    ? Math.max(0, Math.trunc(Number(row.total_tokens) || 0))
+    : inTok + outTok + reasoningTok
+  const costUsd = Math.max(0, Number(row.cost_usd ?? 0) || 0)
+  return {
+    ts,
+    kind,
+    model,
+    provider,
+    harness,
+    bankId,
+    inTok,
+    outTok,
+    reasoningTok,
+    totTok,
+    costUsd,
+    hasInputChars,
+    inputChars: hasInputChars ? Math.max(0, Math.trunc(Number(row.input_chars) || 0)) : null,
+  }
+}
+
+function tokenCostSignature(norm) {
   return JSON.stringify([
-    toEpochMs(row.ts) ?? 0,
-    String(row.kind ?? 'unknown'),
-    row.model ?? null,
-    row.provider ?? null,
-    row.harness ?? null,
-    row.bank_id ?? null,
-    Math.max(0, Math.trunc(Number(row.input_tokens ?? 0) || 0)),
-    Math.max(0, Math.trunc(Number(row.output_tokens ?? 0) || 0)),
-    Math.max(0, Math.trunc(Number(row.total_tokens ?? 0) || 0)),
-    Math.round((Math.max(0, Number(row.cost_usd ?? 0) || 0)) * 1e9),
+    norm.ts,
+    norm.kind,
+    norm.model,
+    norm.provider,
+    norm.harness,
+    norm.bankId,
+    norm.inTok,
+    norm.outTok,
+    norm.totTok,
+    Math.round(norm.costUsd * 1e9),
   ])
 }
 
@@ -859,12 +928,14 @@ function computePlan({ opts, scrubber, bankResolver, sourceMemDb, targetReadDb, 
 
   const records = selectAllRows(sourceMemDb, 'l1_records', 'record_id ASC')
   const touchedIds = new Set()
+  const claimedLegacyIds = new Set()
   let reconciled = 0
   let alreadyMigrated = 0
   let inserted = 0
   let superseded = 0
   let skippedTombstones = 0
   let resurrectedTombstones = 0
+  let duplicateLegacyExtKeys = 0
 
   for (const row of records) {
     const recordId = String(row.record_id ?? '').trim()
@@ -878,7 +949,9 @@ function computePlan({ opts, scrubber, bankResolver, sourceMemDb, targetReadDb, 
 
     const existingByPrime = leafByExtKey.get(primeExtKey)
     if (existingByPrime) {
-      touchedIds.add(Number(existingByPrime.id))
+      const pid = Number(existingByPrime.id)
+      touchedIds.add(pid)
+      claimedLegacyIds.add(pid)
       reconciled += 1
       alreadyMigrated += 1
       const existingHash = normalizedContentHash(String(existingByPrime.content ?? ''))
@@ -894,13 +967,19 @@ function computePlan({ opts, scrubber, bankResolver, sourceMemDb, targetReadDb, 
     const legacyMatch = TLMEMORY_EXT_RE.exec(String(row.ext_key ?? '').trim())
     const legacyTarget = legacyMatch ? leafById.get(Number(legacyMatch[1])) : undefined
     if (legacyTarget) {
-      touchedIds.add(Number(legacyTarget.id))
-      reconciled += 1
-      const existingHash = normalizedContentHash(String(legacyTarget.content ?? ''))
-      const isTomb = tombstoneHashes.has(contentHash) || tombstoneHashes.has(existingHash) || (metaHash && tombstoneHashes.has(metaHash))
-      if (isTomb) skippedTombstones += 1
-      if (isSup || legacyTarget.status === 'superseded') superseded += 1
-      continue
+      const lid = Number(legacyTarget.id)
+      if (!claimedLegacyIds.has(lid)) {
+        claimedLegacyIds.add(lid)
+        touchedIds.add(lid)
+        reconciled += 1
+        const existingHash = normalizedContentHash(String(legacyTarget.content ?? ''))
+        const isTomb = tombstoneHashes.has(contentHash) || tombstoneHashes.has(existingHash) || (metaHash && tombstoneHashes.has(metaHash))
+        if (isTomb) skippedTombstones += 1
+        if (isSup || legacyTarget.status === 'superseded') superseded += 1
+        continue
+      }
+      // Duplicate tlmemory:<id> claimed by another l1_records row: treat as distinct prime:* leaf.
+      duplicateLegacyExtKeys += 1
     }
 
     if (tombstoneHashes.has(contentHash) || (metaHash && tombstoneHashes.has(metaHash))) {
@@ -944,6 +1023,7 @@ function computePlan({ opts, scrubber, bankResolver, sourceMemDb, targetReadDb, 
       total,
       skippedTombstones,
       resurrectedTombstones,
+      duplicateLegacyExtKeys,
       scenes: assets.scenes.length,
       personas: assets.personas.length,
       graphNodes: graphNodesCount,
@@ -1000,6 +1080,9 @@ function formatReport(opts, counts, bankStats, secretFields, backupInfo, yamlFou
     `Workspaces:    ${bankStats.unique} unique (${bankStats.existing} existing, ${bankStats.missing} missing hashed)`,
     `Leaves:        ${counts.reconciled} reconciled (${counts.superseded} superseded), ${counts.inserted} inserted, ${counts.legacyOnly} legacy-only, ${counts.total} total`,
     `Tombstones:    ${counts.skippedTombstones} tombstones skipped, ${counts.resurrectedTombstones} tombstones resurrected`,
+    ...(counts.duplicateLegacyExtKeys > 0
+      ? [`Duplicate refs: ${counts.duplicateLegacyExtKeys} duplicate tlmemory:<id> inserted as distinct prime:* leaves`]
+      : []),
     `Assets:        ${counts.scenes} scenes, ${counts.personas} personas`,
     `Aux tables:    ${counts.graphNodes} graph_nodes, ${counts.graphEdges} graph_edges, ${counts.graphConcepts} graph_concepts, ${counts.l1Receipts} l1_receipts, ${counts.tokenCost} token_cost`,
   ]
@@ -1065,15 +1148,21 @@ function main() {
     const token = ensureAuthToken(opts.home)
     scrubber.add(token)
 
-    // 3. Import retire-journal.jsonl first (tombstones block resurrection).
+    // 3. Import retire-journal.jsonl first (tombstones block resurrection; fail loudly if read-only/corrupt).
     const journalPath = path.join(opts.home, 'retire-journal.jsonl')
     const journal = new RetireJournal(journalPath)
+    if (journal.isReadOnly()) {
+      throw new Error(`Refusing migration: retire journal is read-only or corrupt (${journalPath})`)
+    }
     for (const entry of sourceJournalEntries) {
       if (!journal.has(entry.contentHash)) {
-        journal.append(entry)
+        const ok = journal.append(entry)
+        if (!ok) {
+          throw new Error(`Failed to persist tombstone entry to retire journal (${journalPath})`)
+        }
       }
     }
-    const tombstoneHashes = journal.all()
+    const tombstoneHashes = new Set([...plan.tombstoneHashes, ...journal.all()])
 
     // 4. Initialize v3 schema using MemoryDB (zero duplicated DDL), then close before atomic write transaction.
     const schemaDb = new MemoryDB(opts.targetDb)
@@ -1099,6 +1188,8 @@ function main() {
         }
 
         const recordIdToNodeId = new Map()
+        const nodeIdToBank = new Map(existingLeaves.map((r) => [Number(r.id), String(r.tree_type ?? 'global')]))
+        const claimedLegacyIds = new Set()
         const pendingSupersededRefs = []
 
         const updateOverlapStmt = targetDb.prepare(`
@@ -1144,14 +1235,18 @@ function main() {
           const isSup = isSupersededRecord(row, meta)
           const info = classifyPrimeRow(row, bankResolver)
           const priority = Number.isFinite(Number(row.priority)) ? Math.trunc(Number(row.priority)) : 0
-          const supRef = String(meta.dsh_superseded_by ?? meta.superseded_by ?? '').trim()
+          const supRef = extractSupersededRef(meta)
 
           const existingPrime = leafByExtKey.get(primeExtKey)
           const legacyMatch = TLMEMORY_EXT_RE.exec(String(row.ext_key ?? '').trim())
-          const targetRow = existingPrime ?? (legacyMatch ? leafById.get(Number(legacyMatch[1])) : undefined)
+          const legacyCandidate = legacyMatch ? leafById.get(Number(legacyMatch[1])) : undefined
+          const targetRow =
+            existingPrime ??
+            (legacyCandidate && !claimedLegacyIds.has(Number(legacyCandidate.id)) ? legacyCandidate : undefined)
 
           if (targetRow) {
             const nodeId = Number(targetRow.id)
+            claimedLegacyIds.add(nodeId)
             const preservedContent = String(targetRow.content ?? '').trim() ? String(targetRow.content) : incomingContent
             const preservedHash = normalizedContentHash(preservedContent)
             const isTomb =
@@ -1264,7 +1359,9 @@ function main() {
           )
           const newId = Number(res.lastInsertRowid)
           validNodeIds.add(newId)
+          nodeIdToBank.set(newId, info.treeType)
           recordIdToNodeId.set(recordId, newId)
+          leafByExtKey.set(primeExtKey, { id: newId, tree_type: info.treeType, ext_key: primeExtKey, status })
           if (supRef) pendingSupersededRefs.push({ oldId: newId, refRecordId: supRef })
         }
 
@@ -1283,32 +1380,69 @@ function main() {
           }
         }
 
-        // Migrate graph_nodes, graph_edges, graph_concepts remapping source_record_ids_json -> nodes.id.
+        // Migrate graph_nodes, graph_edges, graph_concepts supporting exact live dsh-prime-memory columns.
         const graphNodeIdMap = new Map()
         for (const gn of selectAllRows(sourceMemDb, 'graph_nodes')) {
-          const srcId = String(gn.id ?? '').trim()
+          const srcId = String(gn.node_id ?? gn.id ?? '').trim()
           const name = String(gn.name ?? '').trim()
           if (!srcId || !name) continue
-          const resolvedBank = gn.bank_id ? bankResolver.resolve(gn.bank_id) : bankResolver.resolve(gn.workspace_id)
+          const resolvedBank = gn.bank_id
+            ? bankResolver.resolve(gn.bank_id)
+            : gn.workspace_id
+              ? bankResolver.resolve(gn.workspace_id)
+              : { bankId: 'global' }
           const bankId = resolvedBank.bankId || 'global'
-          const kind = String(gn.kind ?? 'entity').trim() || 'entity'
+          const kind = String(gn.type ?? gn.kind ?? 'entity').trim() || 'entity'
           const normName = String(gn.norm_name ?? name).trim().toLowerCase()
+          const families = parseJsonStringArray(gn.families_json)
+          const family =
+            gn.family === 'chat'
+              ? 'chat'
+              : gn.family === 'work'
+                ? 'work'
+                : families.includes('work')
+                  ? 'work'
+                  : families.includes('chat')
+                    ? 'chat'
+                    : 'work'
+          const scope = isPartition(gn.scope) ? gn.scope : family === 'chat' ? 'core' : 'work'
+          const summary = gn.current_state ?? gn.summary ?? null
           const props = parseJsonObject(gn.props_json)
-          const remapped = mapSourceRecordIds(gn.source_record_ids_json ?? gn.node_ids_json ?? props.sourceNodeIds, recordIdToNodeId, validNodeIds)
+          const remapped = mapSourceRecordIds(
+            gn.source_record_ids_json ?? gn.node_ids_json ?? props.sourceNodeIds,
+            recordIdToNodeId,
+            validNodeIds,
+          )
           props.sourceNodeIds = remapped.mapped
           if (remapped.unmapped.length > 0) props.legacySourceRecordIds = remapped.unmapped
+          if (gn.aliases_json !== undefined) props.aliases = parseJsonStringArray(gn.aliases_json)
+          if (gn.tags_json !== undefined) props.tags = parseJsonStringArray(gn.tags_json)
+          if (gn.facts_json !== undefined) props.facts = parseJsonValue(gn.facts_json)
+          if (gn.status !== undefined && gn.status !== null) props.status = String(gn.status)
+          if (gn.confidence !== undefined && gn.confidence !== null && Number.isFinite(Number(gn.confidence))) {
+            props.confidence = Number(gn.confidence)
+          }
+          if (gn.families_json !== undefined) props.families = families
           const existing = targetDb
             .prepare('SELECT id FROM graph_nodes WHERE bank_id = ? AND kind = ? AND norm_name = ? LIMIT 1')
             .get(bankId, kind, normName)
-          const targetId = existing ? String(existing.id) : srcId
-          const createdAt = toEpochMs(gn.created_at) ?? nowMs
-          const updatedAt = toEpochMs(gn.updated_at) ?? createdAt
+          let targetId = existing ? String(existing.id) : srcId
+          if (!existing) {
+            const pkTaken = targetDb.prepare('SELECT 1 FROM graph_nodes WHERE id = ? LIMIT 1').get(targetId)
+            if (pkTaken !== undefined) {
+              targetId = `prime:${srcId}:${crypto.createHash('sha256').update(`${bankId}\0${kind}\0${normName}`).digest('hex').slice(0, 8)}`
+            }
+          }
+          const createdAt = toEpochMs(gn.created_time ?? gn.created_at) ?? nowMs
+          const updatedAt = toEpochMs(gn.updated_time ?? gn.updated_at) ?? createdAt
           targetDb
             .prepare(`
               INSERT INTO graph_nodes (id, bank_id, scope, family, char_id, kind, name, norm_name, summary, props_json, created_at, updated_at)
               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
               ON CONFLICT(bank_id, kind, norm_name) DO UPDATE SET
                 name = excluded.name,
+                scope = excluded.scope,
+                family = excluded.family,
                 summary = COALESCE(excluded.summary, graph_nodes.summary),
                 props_json = excluded.props_json,
                 updated_at = excluded.updated_at
@@ -1316,13 +1450,13 @@ function main() {
             .run(
               targetId,
               bankId,
-              isPartition(gn.scope) ? gn.scope : 'work',
-              gn.family === 'chat' ? 'chat' : 'work',
+              scope,
+              family,
               normalizeCharId(gn.char_id),
               kind,
               name,
               normName,
-              gn.summary ?? null,
+              summary,
               JSON.stringify(props),
               createdAt,
               updatedAt,
@@ -1331,23 +1465,48 @@ function main() {
         }
 
         for (const ge of selectAllRows(sourceMemDb, 'graph_edges')) {
-          const edgeId = String(ge.id ?? '').trim()
-          const srcMapped = graphNodeIdMap.get(String(ge.src_id ?? '').trim())
-          const dstMapped = graphNodeIdMap.get(String(ge.dst_id ?? '').trim())
+          const edgeId = String(ge.edge_id ?? ge.id ?? '').trim()
+          const srcMapped = graphNodeIdMap.get(String(ge.from_node_id ?? ge.src_id ?? '').trim())
+          const dstMapped = graphNodeIdMap.get(String(ge.to_node_id ?? ge.dst_id ?? '').trim())
           if (!edgeId || !srcMapped || !dstMapped) {
             graphSkippedEdges += 1
             continue
           }
           const bankId = ge.bank_id ? bankResolver.resolve(ge.bank_id).bankId : 'global'
           const relation = String(ge.relation ?? 'related').trim() || 'related'
-          const weight = Number.isFinite(Number(ge.weight)) ? Number(ge.weight) : 1.0
+          const rawWeight = ge.confidence ?? ge.weight
+          const weight = Number.isFinite(Number(rawWeight)) ? Number(rawWeight) : 1.0
           const props = parseJsonObject(ge.props_json)
-          const remapped = mapSourceRecordIds(ge.source_record_ids_json ?? props.sourceNodeIds, recordIdToNodeId, validNodeIds)
+          const remapped = mapSourceRecordIds(
+            ge.source_record_ids_json ?? props.sourceNodeIds,
+            recordIdToNodeId,
+            validNodeIds,
+          )
           props.sourceNodeIds = remapped.mapped
           if (remapped.unmapped.length > 0) props.legacySourceRecordIds = remapped.unmapped
+          if (ge.status !== undefined && ge.status !== null) props.status = String(ge.status)
+          if (ge.valid_from !== undefined && ge.valid_from !== null && String(ge.valid_from).trim() !== '') {
+            props.valid_from = String(ge.valid_from).trim()
+          }
+          if (ge.valid_to !== undefined && ge.valid_to !== null && String(ge.valid_to).trim() !== '') {
+            props.valid_to = String(ge.valid_to).trim()
+          }
+          if (ge.confidence !== undefined && ge.confidence !== null && Number.isFinite(Number(ge.confidence))) {
+            props.confidence = Number(ge.confidence)
+          }
+          const existingEdge = targetDb
+            .prepare('SELECT id FROM graph_edges WHERE bank_id = ? AND src_id = ? AND dst_id = ? AND relation = ? LIMIT 1')
+            .get(bankId, srcMapped, dstMapped, relation)
+          let targetEdgeId = existingEdge ? String(existingEdge.id) : edgeId
+          if (!existingEdge) {
+            const pkTaken = targetDb.prepare('SELECT 1 FROM graph_edges WHERE id = ? LIMIT 1').get(targetEdgeId)
+            if (pkTaken !== undefined) {
+              targetEdgeId = `prime:${edgeId}:${crypto.createHash('sha256').update(`${bankId}\0${srcMapped}\0${dstMapped}\0${relation}`).digest('hex').slice(0, 8)}`
+            }
+          }
           const sourceNodeId = remapped.mapped.length > 0 ? Number(remapped.mapped[0]) : null
-          const createdAt = toEpochMs(ge.created_at) ?? nowMs
-          const updatedAt = toEpochMs(ge.updated_at) ?? createdAt
+          const createdAt = toEpochMs(ge.created_time ?? ge.created_at) ?? nowMs
+          const updatedAt = toEpochMs(ge.updated_time ?? ge.updated_at) ?? createdAt
           targetDb
             .prepare(`
               INSERT INTO graph_edges (id, bank_id, src_id, dst_id, relation, weight, source_node_id, props_json, created_at, updated_at)
@@ -1358,17 +1517,39 @@ function main() {
                 props_json = excluded.props_json,
                 updated_at = excluded.updated_at
             `)
-            .run(edgeId, bankId, srcMapped, dstMapped, relation, weight, sourceNodeId, JSON.stringify(props), createdAt, updatedAt)
+            .run(targetEdgeId, bankId, srcMapped, dstMapped, relation, weight, sourceNodeId, JSON.stringify(props), createdAt, updatedAt)
         }
 
         for (const gc of selectAllRows(sourceMemDb, 'graph_concepts')) {
-          const cid = String(gc.id ?? '').trim()
+          const cid = String(gc.concept_id ?? gc.id ?? '').trim()
           const name = String(gc.name ?? '').trim()
           if (!cid || !name) continue
           const bankId = gc.bank_id ? bankResolver.resolve(gc.bank_id).bankId : 'global'
           const normName = String(gc.norm_name ?? name).trim().toLowerCase()
-          const remapped = mapSourceRecordIds(gc.source_record_ids_json ?? gc.node_ids_json, recordIdToNodeId, validNodeIds)
-          const updatedAt = toEpochMs(gc.updated_at) ?? nowMs
+          const remapped = mapSourceRecordIds(
+            gc.source_record_ids_json ?? gc.node_ids_json,
+            recordIdToNodeId,
+            validNodeIds,
+          )
+          const baseDesc = String(gc.definition ?? gc.description ?? '').trim()
+          const extras = {}
+          if (gc.category !== undefined && gc.category !== null && String(gc.category).trim()) extras.category = String(gc.category)
+          if (gc.aliases_json !== undefined) extras.aliases = parseJsonStringArray(gc.aliases_json)
+          if (gc.facts_json !== undefined) extras.facts = parseJsonValue(gc.facts_json)
+          if (gc.status !== undefined && gc.status !== null) extras.status = String(gc.status)
+          if (gc.confidence !== undefined && gc.confidence !== null && Number.isFinite(Number(gc.confidence))) {
+            extras.confidence = Number(gc.confidence)
+          }
+          if (gc.families_json !== undefined) extras.families = parseJsonStringArray(gc.families_json)
+          if (gc.created_time !== undefined && gc.created_time !== null) extras.created_time = gc.created_time
+          if (remapped.unmapped.length > 0) extras.legacySourceRecordIds = remapped.unmapped
+          const description =
+            Object.keys(extras).length > 0
+              ? baseDesc
+                ? `${baseDesc}\n\n${JSON.stringify(extras)}`
+                : JSON.stringify(extras)
+              : baseDesc || null
+          const updatedAt = toEpochMs(gc.updated_time ?? gc.updated_at) ?? nowMs
           targetDb
             .prepare(`
               INSERT INTO graph_concepts (id, bank_id, name, norm_name, description, node_ids_json, updated_at)
@@ -1379,10 +1560,10 @@ function main() {
                 node_ids_json = excluded.node_ids_json,
                 updated_at = excluded.updated_at
             `)
-            .run(cid, bankId, name, normName, gc.description ?? null, JSON.stringify(remapped.mapped), updatedAt)
+            .run(cid, bankId, name, normName, description, JSON.stringify(remapped.mapped), updatedAt)
         }
 
-        // Migrate l1_receipts (idempotent by receipt_id).
+        // Migrate l1_receipts (supports live: receipt_id, run_id, record_id, kind, input_digest, decided_at).
         const insertReceipt = targetDb.prepare(`
           INSERT OR IGNORE INTO l1_receipts (receipt_id, harness, session_id, bank_id, turn_key, payload_hash, status, created_at)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -1390,56 +1571,84 @@ function main() {
         for (const r of selectAllRows(sourceMemDb, 'l1_receipts')) {
           const receiptId = String(r.receipt_id ?? '').trim()
           if (!receiptId) continue
+          const mappedNodeId = r.record_id ? recordIdToNodeId.get(String(r.record_id)) : undefined
           const bankId = r.bank_id
             ? bankResolver.resolve(r.bank_id).bankId
             : r.workspace_id
               ? bankResolver.resolve(r.workspace_id).bankId
-              : 'global'
+              : mappedNodeId !== undefined
+                ? (nodeIdToBank.get(mappedNodeId) ?? 'global')
+                : 'global'
           insertReceipt.run(
             receiptId,
             r.harness ? String(r.harness) : 'dsh',
-            r.session_id ? String(r.session_id) : null,
+            r.session_id ? String(r.session_id) : r.run_id ? String(r.run_id) : null,
             bankId,
-            r.turn_key ? String(r.turn_key) : null,
-            r.payload_hash ? String(r.payload_hash) : null,
-            r.status ? String(r.status) : 'accepted',
-            toEpochMs(r.created_at) ?? nowMs,
+            r.turn_key ? String(r.turn_key) : r.record_id ? String(r.record_id) : null,
+            r.payload_hash ? String(r.payload_hash) : r.input_digest ? String(r.input_digest) : null,
+            r.status ? String(r.status) : r.kind ? String(r.kind) : 'accepted',
+            toEpochMs(r.created_at ?? r.decided_at) ?? nowMs,
           )
         }
 
-        // Migrate token_cost with multiset idempotency (no duplicates on rerun).
+        // Migrate token_cost with consistent normalized multiset idempotency + raw input_chars/reasoning_tokens preservation.
         const existingCostCounts = new Map()
         for (const row of targetDb.prepare('SELECT * FROM token_cost').all()) {
-          const sig = tokenCostSignature(row)
+          const sig = tokenCostSignature(normalizeTokenCostRow(row, bankResolver))
           existingCostCounts.set(sig, (existingCostCounts.get(sig) ?? 0) + 1)
         }
+        const existingRawCostMeta = (() => {
+          const row = targetDb.prepare("SELECT value FROM meta WHERE key = 'prime_token_cost_raw' LIMIT 1").get()
+          const parsed = row ? parseJsonValue(row.value) : null
+          return Array.isArray(parsed) ? parsed : []
+        })()
+        const rawCostEntries = [...existingRawCostMeta]
+        let rawCostChanged = false
+
         const insertCost = targetDb.prepare(`
           INSERT INTO token_cost (ts, kind, model, provider, harness, bank_id, input_tokens, output_tokens, total_tokens, cost_usd)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `)
         const seenSrcCostCounts = new Map()
         for (const row of selectAllRows(sourceMemDb, 'token_cost')) {
-          const sig = tokenCostSignature(row)
+          const norm = normalizeTokenCostRow(row, bankResolver)
+          const sig = tokenCostSignature(norm)
           const srcOrdinal = (seenSrcCostCounts.get(sig) ?? 0) + 1
           seenSrcCostCounts.set(sig, srcOrdinal)
           if (srcOrdinal <= (existingCostCounts.get(sig) ?? 0)) continue
-          const bankId = row.bank_id ? bankResolver.resolve(row.bank_id).bankId : null
-          const inTok = Math.max(0, Math.trunc(Number(row.input_tokens ?? 0) || 0))
-          const outTok = Math.max(0, Math.trunc(Number(row.output_tokens ?? 0) || 0))
-          const totTok = Math.max(0, Math.trunc(Number(row.total_tokens ?? inTok + outTok) || 0))
-          const costUsd = Math.max(0, Number(row.cost_usd ?? 0) || 0)
-          insertCost.run(
-            toEpochMs(row.ts) ?? nowMs,
-            String(row.kind ?? 'unknown'),
-            row.model ?? null,
-            row.provider ?? null,
-            row.harness ?? null,
-            bankId,
-            inTok,
-            outTok,
-            totTok,
-            costUsd,
+          const res = insertCost.run(
+            norm.ts || nowMs,
+            norm.kind,
+            norm.model,
+            norm.provider,
+            norm.harness,
+            norm.bankId,
+            norm.inTok,
+            norm.outTok,
+            norm.totTok,
+            norm.costUsd,
           )
+          if (norm.hasInputChars || row.reasoning_tokens !== undefined) {
+            rawCostEntries.push({
+              tokenCostId: Number(res.lastInsertRowid),
+              ts: norm.ts || nowMs,
+              provider: norm.provider,
+              model: norm.model,
+              layer: row.layer ?? norm.kind,
+              ...(norm.hasInputChars ? { input_chars: norm.inputChars } : {}),
+              output_tokens: norm.outTok,
+              ...(row.reasoning_tokens !== undefined ? { reasoning_tokens: norm.reasoningTok } : {}),
+            })
+            rawCostChanged = true
+          }
+        }
+        if (rawCostChanged) {
+          targetDb
+            .prepare(`
+              INSERT INTO meta (key, value, updated_at) VALUES ('prime_token_cost_raw', ?, ?)
+              ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+            `)
+            .run(JSON.stringify(rawCostEntries), nowMs)
         }
 
         // Upsert scenes & personas into pages table deterministically.
@@ -1500,10 +1709,23 @@ function main() {
           .run(String(nowMs), nowMs)
       })()
 
-      // Verify target DB integrity post-commit.
+      // Verify target DB integrity and confirm zero tombstones remain active post-commit.
       const quick = targetDb.prepare('PRAGMA quick_check').all()
       const ok = Array.isArray(quick) && quick.length > 0 && quick.every((r) => String(Object.values(r)[0] ?? '') === 'ok')
       if (!ok) throw new Error('Target DB failed PRAGMA quick_check after migration')
+
+      const activeLeaves = targetDb
+        .prepare("SELECT id, content, content_hash FROM nodes WHERE is_leaf = 1 AND status NOT IN ('retired', 'superseded', 'merged')")
+        .all()
+      let realResurrected = 0
+      for (const leaf of activeLeaves) {
+        const h1 = leaf.content_hash ? String(leaf.content_hash).trim().toLowerCase() : ''
+        const h2 = normalizedContentHash(String(leaf.content ?? ''))
+        if ((h1 && tombstoneHashes.has(h1)) || tombstoneHashes.has(h2)) {
+          realResurrected += 1
+        }
+      }
+      plan.counts.resurrectedTombstones = realResurrected
     } finally {
       targetDb.close()
     }
@@ -1538,6 +1760,9 @@ function main() {
       process.stdout.write(scrubber.scrub(`Note: skipped ${graphSkippedEdges} graph_edges with missing node references\n`))
     }
     process.stdout.write(formatReport(opts, plan.counts, bankResolver.stats(), secretFields, backupInfo, yamlInfo.found, scrubber))
+    if (plan.counts.resurrectedTombstones > 0) {
+      process.exitCode = 1
+    }
   } finally {
     sourceMemDb?.close()
   }

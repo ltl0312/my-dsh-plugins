@@ -271,62 +271,63 @@ function createFixture(): FixturePaths {
       persistence TEXT
     );
     CREATE TABLE graph_nodes (
-      id TEXT PRIMARY KEY,
-      bank_id TEXT,
-      scope TEXT,
-      family TEXT,
-      kind TEXT,
+      node_id TEXT PRIMARY KEY,
       name TEXT,
-      norm_name TEXT,
-      summary TEXT,
+      type TEXT,
+      aliases_json TEXT,
+      tags_json TEXT,
+      current_state TEXT,
+      facts_json TEXT,
+      status TEXT,
+      confidence REAL,
       source_record_ids_json TEXT,
-      props_json TEXT,
-      created_at INTEGER,
-      updated_at INTEGER
+      families_json TEXT,
+      created_time INTEGER,
+      updated_time INTEGER
     );
     CREATE TABLE graph_edges (
-      id TEXT PRIMARY KEY,
-      bank_id TEXT,
-      src_id TEXT,
-      dst_id TEXT,
+      edge_id TEXT PRIMARY KEY,
+      from_node_id TEXT,
+      to_node_id TEXT,
       relation TEXT,
-      weight REAL,
+      status TEXT,
+      valid_from TEXT,
+      valid_to TEXT,
+      confidence REAL,
       source_record_ids_json TEXT,
-      props_json TEXT,
-      created_at INTEGER,
-      updated_at INTEGER
+      created_time INTEGER,
+      updated_time INTEGER
     );
     CREATE TABLE graph_concepts (
-      id TEXT PRIMARY KEY,
-      bank_id TEXT,
+      concept_id TEXT PRIMARY KEY,
       name TEXT,
-      norm_name TEXT,
-      description TEXT,
+      category TEXT,
+      aliases_json TEXT,
+      definition TEXT,
+      facts_json TEXT,
+      status TEXT,
+      confidence REAL,
       source_record_ids_json TEXT,
-      updated_at INTEGER
+      families_json TEXT,
+      created_time INTEGER,
+      updated_time INTEGER
     );
     CREATE TABLE l1_receipts (
       receipt_id TEXT PRIMARY KEY,
-      harness TEXT,
-      session_id TEXT,
-      workspace_id TEXT,
-      turn_key TEXT,
-      payload_hash TEXT,
-      status TEXT,
-      created_at INTEGER
+      run_id TEXT,
+      record_id TEXT,
+      kind TEXT,
+      input_digest TEXT,
+      decided_at INTEGER
     );
     CREATE TABLE token_cost (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
       ts INTEGER,
-      kind TEXT,
-      model TEXT,
       provider TEXT,
-      harness TEXT,
-      bank_id TEXT,
-      input_tokens INTEGER,
+      model TEXT,
+      layer TEXT,
+      input_chars INTEGER,
       output_tokens INTEGER,
-      total_tokens INTEGER,
-      cost_usd REAL
+      reasoning_tokens INTEGER
     );
   `)
 
@@ -405,7 +406,13 @@ function createFixture(): FixturePaths {
     t0 + 100,
     t0,
     t0 + 12000,
-    JSON.stringify({ dsh_superseded: true, dsh_superseded_reason: 'moved to 4890' }),
+    JSON.stringify({
+      dsh_superseded: {
+        at: '2026-12-16T00:09:43.865Z',
+        reason: 'superseded',
+        by: 'rec-new-wt',
+      },
+    }),
     'work',
     'workspace',
     realRepoPath,
@@ -414,8 +421,8 @@ function createFixture(): FixturePaths {
     'repo',
     'tlmemory:3',
     'old-build-port',
-    '2026-01-03',
-    '2026-02-01',
+    '2026-12-11T04:53:00.000Z',
+    '2026-12-16T00:09:43.865Z',
     'ephemeral',
   )
 
@@ -442,8 +449,8 @@ function createFixture(): FixturePaths {
     'repo',
     'prime:rec-new-missing',
     'vitest-config',
-    '2026-02-01',
-    null,
+    '',
+    '',
     'persistent',
   )
   insertRec.run(
@@ -503,45 +510,81 @@ function createFixture(): FixturePaths {
     'persistent',
   )
 
-  // Graph records referencing source record_id
+  // Live-schema graph records referencing source record_id
   memDb
     .prepare(
-      `INSERT INTO graph_nodes (id, bank_id, scope, family, kind, name, norm_name, summary, source_record_ids_json, props_json, created_at, updated_at)
-       VALUES (?, ?, 'work', 'work', 'entity', ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO graph_nodes (node_id, name, type, aliases_json, tags_json, current_state, facts_json, status, confidence, source_record_ids_json, families_json, created_time, updated_time)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
-    .run('gn-1', repoBankId, 'pnpm', 'pnpm', 'Package manager', JSON.stringify(['rec-ov-1']), '{}', t0, t0)
+    .run(
+      'gn-1',
+      'pnpm',
+      'tool',
+      JSON.stringify(['pnpm-cli']),
+      JSON.stringify(['pkg']),
+      'Package manager',
+      JSON.stringify(['use pnpm only']),
+      'active',
+      0.95,
+      JSON.stringify(['rec-ov-1']),
+      JSON.stringify(['work']),
+      t0,
+      t0,
+    )
   memDb
     .prepare(
-      `INSERT INTO graph_nodes (id, bank_id, scope, family, kind, name, norm_name, summary, source_record_ids_json, props_json, created_at, updated_at)
-       VALUES (?, ?, 'work', 'work', 'entity', ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO graph_nodes (node_id, name, type, aliases_json, tags_json, current_state, facts_json, status, confidence, source_record_ids_json, families_json, created_time, updated_time)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
-    .run('gn-2', repoBankId, 'port 4890', 'port 4890', 'Daemon port', JSON.stringify(['rec-new-wt', 'rec-ov-3']), '{}', t0, t0)
+    .run(
+      'gn-2',
+      'port 4890',
+      'service',
+      JSON.stringify(['daemon-port']),
+      JSON.stringify(['daemon']),
+      'Daemon port',
+      JSON.stringify(['loopback 4890']),
+      'active',
+      0.9,
+      JSON.stringify(['rec-new-wt', 'rec-ov-3']),
+      JSON.stringify(['work']),
+      t0,
+      t0,
+    )
   memDb
     .prepare(
-      `INSERT INTO graph_edges (id, bank_id, src_id, dst_id, relation, weight, source_record_ids_json, props_json, created_at, updated_at)
-       VALUES (?, ?, 'gn-1', 'gn-2', 'used_with', 1.5, ?, '{}', ?, ?)`,
+      `INSERT INTO graph_edges (edge_id, from_node_id, to_node_id, relation, status, valid_from, valid_to, confidence, source_record_ids_json, created_time, updated_time)
+       VALUES (?, 'gn-1', 'gn-2', 'used_with', 'active', '2026-12-11T04:53:00.000Z', '', 0.85, ?, ?, ?)`,
     )
-    .run('ge-1', repoBankId, JSON.stringify(['rec-ov-1']), t0, t0)
+    .run('ge-1', JSON.stringify(['rec-ov-1']), t0, t0)
   memDb
     .prepare(
-      `INSERT INTO graph_concepts (id, bank_id, name, norm_name, description, source_record_ids_json, updated_at)
-       VALUES (?, ?, 'Tooling', 'tooling', 'Dev tooling rules', ?, ?)`,
+      `INSERT INTO graph_concepts (concept_id, name, category, aliases_json, definition, facts_json, status, confidence, source_record_ids_json, families_json, created_time, updated_time)
+       VALUES (?, 'Tooling', 'engineering', ?, 'Dev tooling rules', ?, 'active', 0.88, ?, ?, ?, ?)`,
     )
-    .run('gc-1', repoBankId, JSON.stringify(['rec-ov-1', 'rec-ov-3']), t0)
+    .run(
+      'gc-1',
+      JSON.stringify(['dev-tools']),
+      JSON.stringify(['prefer pnpm']),
+      JSON.stringify(['rec-ov-1', 'rec-ov-3']),
+      JSON.stringify(['work']),
+      t0,
+      t0,
+    )
 
   memDb
     .prepare(
-      `INSERT INTO l1_receipts (receipt_id, harness, session_id, workspace_id, turn_key, payload_hash, status, created_at)
-       VALUES ('rcpt-1', 'dsh', 'sess-1', ?, 'turn-1', 'abc123', 'accepted', ?)`,
+      `INSERT INTO l1_receipts (receipt_id, run_id, record_id, kind, input_digest, decided_at)
+       VALUES ('rcpt-1', 'run-1', 'rec-ov-1', 'accepted', 'abc123', ?)`,
     )
-    .run(realWorktreePath, t0)
+    .run(t0)
 
   memDb
     .prepare(
-      `INSERT INTO token_cost (ts, kind, model, provider, harness, bank_id, input_tokens, output_tokens, total_tokens, cost_usd)
-       VALUES (?, 'l1', 'deepseek-chat', 'deepseek', 'dsh', ?, 100, 50, 150, 0.002)`,
+      `INSERT INTO token_cost (ts, provider, model, layer, input_chars, output_tokens, reasoning_tokens)
+       VALUES (?, 'deepseek', 'deepseek-chat', 'l1', 4200, 150, 80)`,
     )
-    .run(t0 + 1000, repoBankId)
+    .run(t0 + 1000)
 
   memDb.close()
 
@@ -763,10 +806,15 @@ describe('migrate-from-prime-memory.mjs', () => {
     expect(n2.path).toBe('/rp/firefly/羁绊/')
     expect(n2.is_pinned).toBe(1)
 
-    // Node 3 marked superseded & excluded from memory_fts
+    // Node 3 marked superseded via object-shaped dsh_superseded, excluded from memory_fts, and merged_into linked
+    const wtRow = db.prepare("SELECT * FROM nodes WHERE ext_key = 'prime:rec-new-wt'").get() as Record<string, unknown>
+    expect(wtRow).toBeTruthy()
     const n3 = byId.get(3)!
     expect(n3.ext_key).toBe('prime:rec-ov-3')
     expect(n3.status).toBe('superseded')
+    expect(n3.merged_into).toBe(wtRow.id)
+    expect(n3.valid_from).toBe(Date.parse('2026-12-11T04:53:00.000Z'))
+    expect(n3.valid_to).toBe(Date.parse('2026-12-16T00:09:43.865Z'))
     const fts3 = db.prepare('SELECT rowid FROM memory_fts WHERE rowid = 3').get()
     expect(fts3).toBeUndefined()
 
@@ -785,10 +833,9 @@ describe('migrate-from-prime-memory.mjs', () => {
     expect(missingRow).toBeTruthy()
     expect(missingRow.tree_type).toBe(fx.missingBankId)
     expect(missingRow.repo_key).toBe(fx.missingBankId)
+    expect(missingRow.valid_from).toBeNull()
     expect(String(missingRow.path)).toBe('/work/development_test_specification/testing/')
 
-    const wtRow = db.prepare("SELECT * FROM nodes WHERE ext_key = 'prime:rec-new-wt'").get() as Record<string, unknown>
-    expect(wtRow).toBeTruthy()
     // Worktree collapses to main repo bank id!
     expect(wtRow.tree_type).toBe(fx.repoBankId)
     expect(wtRow.repo_key).toBe(fx.repoBankId)
@@ -798,27 +845,76 @@ describe('migrate-from-prime-memory.mjs', () => {
     const deadRow = db.prepare("SELECT * FROM nodes WHERE ext_key = 'prime:rec-tombstoned'").get()
     expect(deadRow).toBeUndefined()
 
-    // Graph records remapped source_record_ids_json -> reconciled nodes.id
-    const gn1 = db.prepare("SELECT props_json FROM graph_nodes WHERE id = 'gn-1'").get() as { props_json: string }
-    expect(JSON.parse(gn1.props_json).sourceNodeIds).toEqual(['1'])
+    // Live-schema graph records remapped source_record_ids_json -> reconciled nodes.id and preserved metadata
+    expect((db.prepare('SELECT COUNT(*) AS c FROM graph_nodes').get() as { c: number }).c).toBe(2)
+    const gn1 = db.prepare("SELECT kind, summary, props_json FROM graph_nodes WHERE id = 'gn-1'").get() as {
+      kind: string
+      summary: string
+      props_json: string
+    }
+    expect(gn1.kind).toBe('tool')
+    expect(gn1.summary).toBe('Package manager')
+    const gn1Props = JSON.parse(gn1.props_json)
+    expect(gn1Props.sourceNodeIds).toEqual(['1'])
+    expect(gn1Props.aliases).toEqual(['pnpm-cli'])
+    expect(gn1Props.tags).toEqual(['pkg'])
+    expect(gn1Props.facts).toEqual(['use pnpm only'])
+    expect(gn1Props.status).toBe('active')
+    expect(gn1Props.confidence).toBe(0.95)
+    expect(gn1Props.families).toEqual(['work'])
+
     const gn2 = db.prepare("SELECT props_json FROM graph_nodes WHERE id = 'gn-2'").get() as { props_json: string }
     expect(JSON.parse(gn2.props_json).sourceNodeIds).toEqual([String(wtRow.id), '3'].sort())
-    const ge1 = db.prepare("SELECT source_node_id, props_json FROM graph_edges WHERE id = 'ge-1'").get() as {
+
+    expect((db.prepare('SELECT COUNT(*) AS c FROM graph_edges').get() as { c: number }).c).toBe(1)
+    const ge1 = db.prepare("SELECT src_id, dst_id, weight, source_node_id, props_json FROM graph_edges WHERE id = 'ge-1'").get() as {
+      src_id: string
+      dst_id: string
+      weight: number
       source_node_id: number
       props_json: string
     }
+    expect(ge1.src_id).toBe('gn-1')
+    expect(ge1.dst_id).toBe('gn-2')
+    expect(ge1.weight).toBe(0.85)
     expect(ge1.source_node_id).toBe(1)
-    expect(JSON.parse(ge1.props_json).sourceNodeIds).toEqual(['1'])
-    const gc1 = db.prepare("SELECT node_ids_json FROM graph_concepts WHERE id = 'gc-1'").get() as {
+    const ge1Props = JSON.parse(ge1.props_json)
+    expect(ge1Props.sourceNodeIds).toEqual(['1'])
+    expect(ge1Props.status).toBe('active')
+    expect(ge1Props.valid_from).toBe('2026-12-11T04:53:00.000Z')
+
+    expect((db.prepare('SELECT COUNT(*) AS c FROM graph_concepts').get() as { c: number }).c).toBe(1)
+    const gc1 = db.prepare("SELECT description, node_ids_json FROM graph_concepts WHERE id = 'gc-1'").get() as {
+      description: string
       node_ids_json: string
     }
+    expect(gc1.description).toContain('Dev tooling rules')
+    expect(gc1.description).toContain('"category":"engineering"')
+    expect(gc1.description).toContain('"prefer pnpm"')
     expect(JSON.parse(gc1.node_ids_json)).toEqual(['1', '3'])
 
-    // Receipts & token_cost migrated
+    // Live-schema receipts & token_cost migrated cleanly without fake zeros
     const rcpt = db.prepare("SELECT * FROM l1_receipts WHERE receipt_id = 'rcpt-1'").get() as Record<string, unknown>
+    expect(rcpt.session_id).toBe('run-1')
+    expect(rcpt.turn_key).toBe('rec-ov-1')
+    expect(rcpt.payload_hash).toBe('abc123')
+    expect(rcpt.status).toBe('accepted')
     expect(rcpt.bank_id).toBe(fx.repoBankId)
-    const costCount1 = (db.prepare('SELECT COUNT(*) AS c FROM token_cost').get() as { c: number }).c
-    expect(costCount1).toBe(1)
+
+    const costs1 = db.prepare('SELECT * FROM token_cost').all() as Array<Record<string, unknown>>
+    expect(costs1.length).toBe(1)
+    expect(costs1[0].kind).toBe('l1')
+    expect(costs1[0].provider).toBe('deepseek')
+    expect(costs1[0].model).toBe('deepseek-chat')
+    expect(costs1[0].input_tokens).toBe(4200)
+    expect(costs1[0].output_tokens).toBe(150)
+    expect(costs1[0].total_tokens).toBe(4430)
+    const rawCostMeta = JSON.parse(
+      (db.prepare("SELECT value FROM meta WHERE key = 'prime_token_cost_raw'").get() as { value: string }).value,
+    )
+    expect(rawCostMeta.length).toBe(1)
+    expect(rawCostMeta[0].input_chars).toBe(4200)
+    expect(rawCostMeta[0].reasoning_tokens).toBe(80)
 
     // Pages + markdown files migrated
     const pagesCount1 = (db.prepare('SELECT COUNT(*) AS c FROM pages').get() as { c: number }).c
@@ -866,11 +962,130 @@ describe('migrate-from-prime-memory.mjs', () => {
     expect((db2.prepare('SELECT COUNT(*) AS c FROM graph_nodes').get() as { c: number }).c).toBe(2)
     expect((db2.prepare('SELECT COUNT(*) AS c FROM graph_edges').get() as { c: number }).c).toBe(1)
     expect((db2.prepare('SELECT COUNT(*) AS c FROM graph_concepts').get() as { c: number }).c).toBe(1)
+    const rawCostMeta2 = JSON.parse(
+      (db2.prepare("SELECT value FROM meta WHERE key = 'prime_token_cost_raw'").get() as { value: string }).value,
+    )
+    expect(rawCostMeta2.length).toBe(1)
     db2.close()
 
     const rj2 = JSON.parse(fs.readFileSync(path.join(fx.homeDir, 'retire-journal.jsonl'), 'utf8'))
     expect(rj2.entries.length).toBe(1)
   }, 30_000)
+
+  it('guards duplicate tlmemory:<id> ext_key claims without skewing counts', () => {
+    const root = makeTempDir()
+    const sourceMemoryDir = path.join(root, 'source-memory')
+    const targetDbPath = path.join(root, 'tlmemory.db')
+    const homeDir = path.join(root, 'home')
+    fs.mkdirSync(sourceMemoryDir, { recursive: true })
+
+    const legacyDb = new DatabaseSync(targetDbPath)
+    legacyDb.exec(`
+      CREATE TABLE nodes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, tree_type TEXT NOT NULL, parent_id INTEGER REFERENCES nodes(id),
+        path TEXT NOT NULL, name TEXT NOT NULL, is_leaf INTEGER NOT NULL DEFAULT 0, content TEXT,
+        keywords TEXT, reinforce_count INTEGER NOT NULL DEFAULT 1, is_pinned INTEGER NOT NULL DEFAULT 0,
+        source TEXT NOT NULL DEFAULT 'manual', status TEXT NOT NULL DEFAULT 'confirmed',
+        last_injected_at INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+        scope TEXT NOT NULL DEFAULT 'work', char_id TEXT NOT NULL DEFAULT '', tags TEXT, merged_into INTEGER,
+        UNIQUE (tree_type, path, name)
+      );
+      CREATE TABLE projects (scope TEXT PRIMARY KEY, name TEXT NOT NULL, root TEXT, is_manual INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+      CREATE TABLE merges (id INTEGER PRIMARY KEY AUTOINCREMENT, tree_type TEXT NOT NULL, summary_node_id INTEGER NOT NULL, source_ids TEXT NOT NULL, summary TEXT NOT NULL, created_at INTEGER NOT NULL, reverted_at INTEGER);
+      CREATE VIRTUAL TABLE memory_fts USING fts5(tree_type, path, name, content, keywords, tags, tokenize = 'trigram');
+    `)
+    legacyDb
+      .prepare(
+        `INSERT INTO nodes (id, tree_type, parent_id, path, name, is_leaf, content, keywords, created_at, updated_at, scope, char_id)
+         VALUES (1, 'global', NULL, '/work/', 'orig', 1, 'Original legacy content.', 'orig', 1000, 1000, 'work', '')`,
+      )
+      .run()
+    legacyDb.close()
+
+    const memDb = new DatabaseSync(path.join(sourceMemoryDir, 'memory.db'))
+    memDb.exec(`
+      CREATE TABLE l1_records (
+        record_id TEXT PRIMARY KEY, content TEXT NOT NULL, type TEXT, priority INTEGER,
+        scene_name TEXT, session_id TEXT, version INTEGER, timestamp_str TEXT,
+        timestamp_start INTEGER, timestamp_end INTEGER, created_time INTEGER, updated_time INTEGER,
+        metadata_json TEXT, family TEXT, scope TEXT, workspace_id TEXT, repo_key_name TEXT,
+        repo_key_owner TEXT, applicability TEXT, ext_key TEXT, name TEXT, valid_from TEXT,
+        valid_to TEXT, persistence TEXT
+      );
+    `)
+    const ins = memDb.prepare(`
+      INSERT INTO l1_records (record_id, content, type, priority, scene_name, created_time, updated_time, family, scope, workspace_id, ext_key, name)
+      VALUES (?, ?, 'project_rule', 5, 'common', 1000, 1000, 'work', 'global', '', 'tlmemory:1', ?)
+    `)
+    ins.run('rec-dup-claim-1', 'Original legacy content.', 'orig')
+    ins.run('rec-dup-claim-2', 'Second distinct record claiming tlmemory:1.', 'dup-second')
+    memDb.close()
+
+    const res1 = runMigration([
+      '--source-memory',
+      sourceMemoryDir,
+      '--target-db',
+      targetDbPath,
+      '--home',
+      homeDir,
+      '--cordis-patch',
+      path.join(root, 'absent.yml'),
+    ])
+    expect(res1.status, res1.stderr || res1.stdout).toBe(0)
+    expect(res1.stdout).toContain('1 reconciled')
+    expect(res1.stdout).toContain('1 inserted')
+    expect(res1.stdout).toContain('0 legacy-only')
+    expect(res1.stdout).toContain('2 total')
+    expect(res1.stdout).toContain('1 duplicate tlmemory:<id>')
+
+    const db = new DatabaseSync(targetDbPath, { readOnly: true })
+    const rows = db.prepare('SELECT id, ext_key FROM nodes WHERE is_leaf = 1 ORDER BY id ASC').all() as Array<{
+      id: number
+      ext_key: string
+    }>
+    expect(rows.length).toBe(2)
+    expect(rows[0]).toEqual({ id: 1, ext_key: 'prime:rec-dup-claim-1' })
+    expect(rows[1].ext_key).toBe('prime:rec-dup-claim-2')
+    db.close()
+
+    const res2 = runMigration([
+      '--source-memory',
+      sourceMemoryDir,
+      '--target-db',
+      targetDbPath,
+      '--home',
+      homeDir,
+      '--cordis-patch',
+      path.join(root, 'absent.yml'),
+    ])
+    expect(res2.status, res2.stderr || res2.stdout).toBe(0)
+    expect(res2.stdout).toContain('2 reconciled')
+    expect(res2.stdout).toContain('0 inserted')
+    expect(res2.stdout).toContain('2 total')
+  })
+
+  it('fails loudly when target retire-journal.jsonl is corrupt/read-only', () => {
+    const root = makeTempDir()
+    const sourceMemoryDir = path.join(root, 'source-memory')
+    const targetDbPath = path.join(root, 'tlmemory.db')
+    const homeDir = path.join(root, 'home')
+    fs.mkdirSync(sourceMemoryDir, { recursive: true })
+    fs.mkdirSync(homeDir, { recursive: true })
+    fs.writeFileSync(path.join(homeDir, 'retire-journal.jsonl'), '{corrupt json', 'utf8')
+
+    const res = runMigration([
+      '--source-memory',
+      sourceMemoryDir,
+      '--target-db',
+      targetDbPath,
+      '--home',
+      homeDir,
+      '--cordis-patch',
+      path.join(root, 'absent.yml'),
+    ])
+    expect(res.status).toBe(1)
+    expect(res.stderr).toContain('retire journal is read-only or corrupt')
+  })
 
   it('disambiguates duplicate prime:* leaf names using -<shortId>', () => {
     const root = makeTempDir()
