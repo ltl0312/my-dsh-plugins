@@ -153,30 +153,38 @@ export class RouteHealthStore {
 
   /**
    * Records a successful chunk completion. Monotonic shrink-only while unexpired:
-   * a larger chunk never raises `lastGoodChunkChars` until the 7-day record expires.
+   * a larger or equal chunk never raises `lastGoodChunkChars` and does NOT refresh
+   * `updatedAt`, preserving the 7-day expiry window cleanly.
    */
   public recordSuccess(key: string, chunkChars: number): number {
-    const norm = String(key ?? '').trim().toLowerCase() || 'default/default'
+    const norm = String(key ?? '').trim().toLowerCase()
+    if (!norm) return Math.max(this.minChunkChars, Math.trunc(Number.isFinite(chunkChars) ? chunkChars : DEFAULT_CHUNK_CHARS))
     const nowMs = this.now()
     const clamped = Math.max(this.minChunkChars, Math.trunc(Number.isFinite(chunkChars) ? chunkChars : DEFAULT_CHUNK_CHARS))
     const existing = this.routes[norm]
-    const nextChars =
-      existing && this.isFresh(existing, nowMs)
-        ? Math.min(existing.lastGoodChunkChars, clamped)
-        : clamped
+    if (existing && this.isFresh(existing, nowMs) && clamped >= existing.lastGoodChunkChars) {
+      return existing.lastGoodChunkChars
+    }
 
     this.routes[norm] = {
       ...(existing && this.isFresh(existing, nowMs) ? existing : {}),
-      lastGoodChunkChars: nextChars,
+      lastGoodChunkChars: clamped,
       updatedAt: nowMs,
     }
     this.persist()
-    return nextChars
+    return clamped
   }
 
   /** Records a chunk failure and shrinks `lastGoodChunkChars` monotonically. */
   public recordFailure(key: string, attemptedChunkChars: number, shrinkFactor = 0.5, reason?: string): number {
-    const norm = String(key ?? '').trim().toLowerCase() || 'default/default'
+    const norm = String(key ?? '').trim().toLowerCase()
+    if (!norm) {
+      const attempted = Math.max(
+        this.minChunkChars,
+        Math.trunc(Number.isFinite(attemptedChunkChars) ? attemptedChunkChars : DEFAULT_CHUNK_CHARS),
+      )
+      return Math.max(this.minChunkChars, Math.floor(attempted * (shrinkFactor > 0 && shrinkFactor < 1 ? shrinkFactor : 0.5)))
+    }
     const nowMs = this.now()
     const attempted = Math.max(
       this.minChunkChars,

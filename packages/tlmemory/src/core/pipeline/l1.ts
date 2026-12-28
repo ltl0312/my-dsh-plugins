@@ -24,12 +24,14 @@ import {
 import type { VectorChannel } from '../vector-channel.js'
 import { diceCoefficient } from './consolidator.js'
 import { extractJsonPayload, sanitizeErrorMessage, type LlmClient, type PipelineLogger } from './llm-client.js'
-import { DEFAULT_CHUNK_CHARS, type RouteHealthStore } from './route-health.js'
+import { DEFAULT_CHUNK_CHARS, MIN_CHUNK_CHARS, routeHealthKey, type RouteHealthStore } from './route-health.js'
 
 const ISOLATED_SCOPES = new Set(['rp', 'lore'])
 const DEDUP_DICE_THRESHOLD = 0.85
 const DEFAULT_MAX_ITEMS_PER_CHUNK = 8
 const VALID_FACT_KINDS = new Set<FactKind>(['world', 'experience', 'observation'])
+const SHRINKABLE_ROUTE_ERROR_RE =
+  /timeout|timed out|abort|context|token|length|truncat|too large|payload|413|502|503|504|overloaded|max_tokens/i
 
 /** Extractable memory type enum excluding code-only `NON_EXTRACT_TYPES` (`external_fact`). */
 export const EXTRACTABLE_MEMORY_TYPES = MEMORY_TYPES.filter((t) => !NON_EXTRACT_TYPES.has(t))
@@ -251,7 +253,11 @@ export async function runL1Distill(deps: L1Deps, input: L1Input): Promise<L1Resu
   const source = String(input.source ?? 'l1-distill').trim() || 'l1-distill'
   const branch = input.branch ? String(input.branch).trim() : null
   const obsScope = input.observationScopes ?? 'shared'
-  const routeKey = input.routeKey ?? 'default'
+  const explicitRouteKey = input.routeKey?.trim() || undefined
+  const defaultBudget = Math.max(
+    MIN_CHUNK_CHARS,
+    Math.trunc(Number.isFinite(input.defaultChunkChars) ? input.defaultChunkChars! : DEFAULT_CHUNK_CHARS),
+  )
   const maxItemsPerChunk = Math.max(1, Math.trunc(input.maxItemsPerChunk ?? DEFAULT_MAX_ITEMS_PER_CHUNK))
   const explicitIsolated = input.scope === 'rp' || input.scope === 'lore'
 
@@ -278,9 +284,10 @@ export async function runL1Distill(deps: L1Deps, input: L1Input): Promise<L1Resu
     createdAt: nowMs,
   })
 
-  const chunkBudget = deps.routeHealth
-    ? deps.routeHealth.getLastGoodChunkChars(routeKey, input.defaultChunkChars ?? DEFAULT_CHUNK_CHARS)
-    : (input.defaultChunkChars ?? DEFAULT_CHUNK_CHARS)
+  const chunkBudget =
+    deps.routeHealth && explicitRouteKey
+      ? deps.routeHealth.getLastGoodChunkChars(explicitRouteKey, defaultBudget)
+      : defaultBudget
   const chunks = chunkMessages(redactedMessages, chunkBudget)
   const systemPrompt = buildL1SystemPrompt()
 
@@ -299,27 +306,54 @@ export async function runL1Distill(deps: L1Deps, input: L1Input): Promise<L1Resu
 
   for (let i = 0; i < chunks.length; i++) {
     const chunkText = chunks[i]!
-    let items: RawExtractedItem[] | null = null
+    let llmRes: Awaited<ReturnType<L1Deps['llm']['complete']>>
     try {
-      const llmRes = await deps.llm.complete({
+      llmRes = await deps.llm.complete({
         layer: 'l1',
         system: systemPrompt,
         prompt: chunkText,
         bankId,
         harness,
       })
-      items = parseExtractedItems(llmRes.text)
-      if (items === null) {
-        throw new Error('unparseable L1 extraction JSON')
-      }
-      deps.routeHealth?.recordSuccess(routeKey, chunkText.length)
     } catch (err) {
       const msg = sanitizeErrorMessage(err)
-      deps.routeHealth?.recordFailure(routeKey, chunkText.length, 0.5, msg)
+      // Shrink only on payload/timeout/truncation-like route failures with a known key and non-trivial chunk.
+      if (
+        deps.routeHealth &&
+        explicitRouteKey &&
+        chunkText.length > MIN_CHUNK_CHARS &&
+        SHRINKABLE_ROUTE_ERROR_RE.test(msg)
+      ) {
+        deps.routeHealth.recordFailure(explicitRouteKey, chunkText.length, 0.5, msg)
+      }
       result.failedChunks += 1
       result.errors.push(`chunk ${i + 1}: ${msg}`)
       deps.logger?.warn?.(`[tlmemory] L1 chunk ${i + 1}/${chunks.length} failed: ${msg}`)
       continue
+    }
+
+    const items = parseExtractedItems(llmRes.text)
+    if (items === null) {
+      // Unparseable JSON is NOT a chunk-size failure; never poison route-health budget.
+      const msg = 'unparseable L1 extraction JSON'
+      result.failedChunks += 1
+      result.errors.push(`chunk ${i + 1}: ${msg}`)
+      deps.logger?.warn?.(`[tlmemory] L1 chunk ${i + 1}/${chunks.length} failed: ${msg}`)
+      continue
+    }
+
+    const recordKey =
+      explicitRouteKey ??
+      (llmRes.provider && llmRes.model ? routeHealthKey(llmRes.provider, llmRes.model) : undefined)
+    // Skip short turns and trailing chunks so they cannot shrink lastGoodChunkChars.
+    if (deps.routeHealth && recordKey) {
+      const effectiveBudget = Math.min(
+        deps.routeHealth.getLastGoodChunkChars(recordKey, defaultBudget),
+        defaultBudget,
+      )
+      if (chunkText.length >= effectiveBudget) {
+        deps.routeHealth.recordSuccess(recordKey, chunkText.length)
+      }
     }
 
     // Per-chunk commit: persist each validated item immediately so later chunk failures never roll it back.

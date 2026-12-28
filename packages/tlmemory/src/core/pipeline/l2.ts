@@ -170,11 +170,12 @@ export async function runL2Scenes(
     return { ...empty, skippedReason: 'threshold_not_met' }
   }
 
+  const cleanBank = String(bankId ?? '').trim() || 'global'
   const allowedPartitions: MemoryPartition[] = family === 'work' ? ['work', 'core'] : ['core']
   const memories = deps.db
     .listNodesFiltered({
       family,
-      bankId: bankId === 'global' ? undefined : bankId,
+      bankId: cleanBank,
       partitions: allowedPartitions,
       leavesOnly: true,
       status: 'confirmed',

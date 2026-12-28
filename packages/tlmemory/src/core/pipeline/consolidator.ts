@@ -105,20 +105,26 @@ export function commonPathPrefix(paths: readonly string[]): string {
   return `/${shared.join('/')}/`
 }
 
+export interface ScopedMergeCandidate extends MergeCandidate {
+  scope?: string
+}
+
 /** Conservative union-find clustering by segment-wise path similarity or (name similarity + >=2 shared keywords). */
 export function clusterCandidates(
-  candidates: readonly MergeCandidate[],
+  candidates: readonly ScopedMergeCandidate[],
   limit = MAX_CLUSTERS_PER_ROUND,
 ): MergeCluster[] {
-  const byTree = new Map<string, MergeCandidate[]>()
+  const byBucket = new Map<string, { treeType: string; list: ScopedMergeCandidate[] }>()
   for (const candidate of candidates) {
-    const list = byTree.get(candidate.tree_type)
-    if (list === undefined) byTree.set(candidate.tree_type, [candidate])
-    else list.push(candidate)
+    const scopeKey = String(candidate.scope ?? '').trim().toLowerCase()
+    const bucketKey = `${candidate.tree_type}\u0000${scopeKey}`
+    const bucket = byBucket.get(bucketKey)
+    if (bucket === undefined) byBucket.set(bucketKey, { treeType: candidate.tree_type, list: [candidate] })
+    else bucket.list.push(candidate)
   }
 
   const clusters: MergeCluster[] = []
-  for (const [treeType, list] of byTree) {
+  for (const { treeType, list } of byBucket.values()) {
     const parent = list.map((_, index) => index)
     const find = (index: number): number => {
       let cursor = index
@@ -241,15 +247,18 @@ export class MemoryConsolidatorV3 {
     const limit = Math.max(1, Math.trunc(options.limit ?? this.options.limit ?? MAX_CLUSTERS_PER_ROUND))
     const excludeRpLore = options.excludeRpLore !== false
 
-    let candidates = this.db.listMergeCandidates()
-    if (options.bankId) {
-      candidates = candidates.filter((c) => c.tree_type === options.bankId)
-    }
-    if (excludeRpLore) {
-      candidates = candidates.filter((c) => {
+    const rawCandidates = this.db.listMergeCandidates()
+    const candidates: ScopedMergeCandidate[] = []
+    for (const c of rawCandidates) {
+      if (options.bankId && c.tree_type !== options.bankId) continue
+      const node = this.db.getNode(c.id)
+      if (!node) continue
+      const scope = String(node.scope ?? '').trim().toLowerCase()
+      if (excludeRpLore) {
         const seg = segmentsOf(c.path)[0]?.toLowerCase()
-        return seg !== 'rp' && seg !== 'lore'
-      })
+        if (scope === 'rp' || scope === 'lore' || seg === 'rp' || seg === 'lore') continue
+      }
+      candidates.push({ ...c, scope })
     }
 
     const clusters = clusterCandidates(candidates, limit)

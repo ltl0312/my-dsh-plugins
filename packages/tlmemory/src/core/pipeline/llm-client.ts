@@ -137,8 +137,17 @@ function hasRepeatedPeriod(compact: string): boolean {
   return false
 }
 
+const JSON_STRUCTURAL_LINE_RE = /^[\[\]{},]+$/
+const JSON_BOILERPLATE_KV_LINE_RE =
+  /^"[A-Za-z0-9_-]+"\s*:\s*(?:"[A-Za-z0-9_.:/-]{0,32}"|-?\d+(?:\.\d+)?|true|false|null)\s*,?$/
+
+function isBoilerplateJsonLine(line: string): boolean {
+  return JSON_STRUCTURAL_LINE_RE.test(line) || JSON_BOILERPLATE_KV_LINE_RE.test(line)
+}
+
 /**
- * Detects degenerate decoder repetition loops in LLM output without risking regex backtracking.
+ * Detects degenerate decoder repetition loops in LLM output without risking regex backtracking
+ * or falsely flagging pretty-printed JSON that shares schema keys/enum values across items.
  */
 export function isDegenerateRepetition(raw: string): boolean {
   const text = String(raw ?? '').trim()
@@ -162,15 +171,32 @@ export function isDegenerateRepetition(raw: string): boolean {
     }
   }
 
-  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length >= 6)
-  if (lines.length >= 6) {
+  const substantiveLines = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length >= 6 && !isBoilerplateJsonLine(line))
+
+  if (substantiveLines.length >= 5) {
+    let run = 1
     const counts = new Map<string, number>()
-    for (const line of lines) {
-      const next = (counts.get(line) ?? 0) + 1
-      counts.set(line, next)
-      if (next >= 5) return true
+    for (let i = 0; i < substantiveLines.length; i++) {
+      const line = substantiveLines[i]!
+      counts.set(line, (counts.get(line) ?? 0) + 1)
+      if (i > 0 && line === substantiveLines[i - 1]) {
+        run += 1
+        if (run >= 5) return true
+      } else {
+        run = 1
+      }
     }
-    if (lines.length >= 8 && counts.size / lines.length < 0.3) return true
+
+    const totalCompactLen = Math.max(1, text.replace(/\s+/g, '').length)
+    for (const [line, count] of counts) {
+      if (count >= 5 && line.length >= 20 && (line.replace(/\s+/g, '').length * count) / totalCompactLen >= 0.4) {
+        return true
+      }
+    }
+    if (substantiveLines.length >= 8 && counts.size / substantiveLines.length < 0.3) return true
   }
 
   const compact = text.replace(/\s+/g, '')

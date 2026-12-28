@@ -698,3 +698,292 @@ describe('seedGitLog', () => {
     expect(skipped.skipped).toBe(true)
   }, 15_000)
 })
+
+describe('Task 6 review regressions', () => {
+  it('isolates global L2 scenes from repo-specific bank memories', async () => {
+    const db = makeDb()
+    const mdStore = new MarkdownStore(makeTempDir('tlmem-l2-global-'))
+
+    db.upsertByExtKey({
+      extKey: 'repo-only-1',
+      bankId: 'repo:private',
+      scope: 'work',
+      family: 'work',
+      memType: 'project_rule',
+      name: 'Repo Only Rule',
+      content: 'REPO_ONLY_FACT_XYZ stays inside repo:private',
+      source: 'auto',
+    })
+
+    for (let i = 1; i <= 5; i++) {
+      db.upsertByExtKey({
+        extKey: `global-fact-${i}`,
+        bankId: 'global',
+        visibility: 'global',
+        scope: 'work',
+        family: 'work',
+        memType: 'project_rule',
+        name: `Global Rule ${i}`,
+        content: `Global convention ${i} applies across repositories`,
+        source: 'auto',
+      })
+    }
+
+    let seenPrompt = ''
+    const res = await runL2Scenes(
+      {
+        db,
+        markdownStore: mdStore,
+        llm: {
+          complete: async (req) => {
+            seenPrompt = req.prompt
+            return {
+              text: JSON.stringify({
+                scenes: [{ slug: 'global-conventions', title: 'Global Conventions', body: 'Cross-repo rules.' }],
+              }),
+              attempts: 1,
+            }
+          },
+        },
+      },
+      'work',
+      'global',
+      { newMemoriesSinceL2: 5 },
+    )
+
+    expect(res.ran).toBe(true)
+    expect(seenPrompt).toContain('Global convention 1')
+    expect(seenPrompt).not.toContain('REPO_ONLY_FACT_XYZ')
+  })
+
+  it('does not poison route-health on short turns, unparseable JSON, missing keys, or non-shrinking no-ops', async () => {
+    const db = makeDb()
+    const dir = makeTempDir('tlmem-rh-reg-')
+    let now = 1_700_000_000_000
+    const rh = new RouteHealthStore(path.join(dir, 'rh.json'), { now: () => now })
+    const key = routeHealthKey('p1', 'm1')
+    rh.recordSuccess(key, 4_000)
+
+    // Short 80-char turn must NOT shrink lastGoodChunkChars from 4000 to 500.
+    await runL1Distill(
+      {
+        db,
+        routeHealth: rh,
+        llm: { complete: async () => ({ text: '{"memories":[]}', attempts: 1 }) },
+      },
+      {
+        bankId: 'repo:rh',
+        harness: 'codex',
+        routeKey: key,
+        messages: [{ role: 'user', content: 'Short turn discussing pnpm build flags briefly.' }],
+      },
+    )
+    expect(rh.getLastGoodChunkChars(key, 12_000)).toBe(4_000)
+
+    // Unparseable JSON on a full-size chunk must NOT shrink budget either.
+    await runL1Distill(
+      {
+        db,
+        routeHealth: rh,
+        llm: { complete: async () => ({ text: 'not valid json at all', attempts: 1 }) },
+      },
+      {
+        bankId: 'repo:rh',
+        harness: 'codex',
+        routeKey: key,
+        defaultChunkChars: 4_000,
+        messages: [{ role: 'user', content: 'x'.repeat(4_100) }],
+      },
+    )
+    expect(rh.getLastGoodChunkChars(key, 12_000)).toBe(4_000)
+
+    // Missing routeKey and missing provider/model must NOT create a 'default' entry.
+    await runL1Distill(
+      {
+        db,
+        routeHealth: rh,
+        llm: { complete: async () => ({ text: '{"memories":[]}', attempts: 1 }) },
+      },
+      {
+        bankId: 'repo:rh',
+        harness: 'codex',
+        defaultChunkChars: 1_000,
+        messages: [{ role: 'user', content: 'y'.repeat(1_200) }],
+      },
+    )
+    expect(rh.all().default).toBeUndefined()
+
+    // Non-shrinking recordSuccess at day 6 must NOT refresh updatedAt (expires after day 7).
+    now += 6 * 24 * 60 * 60 * 1000
+    expect(rh.recordSuccess(key, 8_000)).toBe(4_000)
+    now += 2 * 24 * 60 * 60 * 1000
+    expect(rh.get(key)).toBeNull()
+  })
+
+  it('accepts pretty-printed 6-item JSON without false-positive repetition while rejecting loops', async () => {
+    const prettyJson = JSON.stringify(
+      {
+        memories: Array.from({ length: 6 }, (_, idx) => ({
+          name: `Engineering Rule ${idx + 1}`,
+          mem_type: 'project_rule',
+          scene: 'standards',
+          content: `Unique engineering guideline number ${idx + 1} with distinct rationale.`,
+          fact_kind: 'observation',
+          priority: 0,
+        })),
+      },
+      null,
+      2,
+    )
+    expect(isDegenerateRepetition(prettyJson)).toBe(false)
+
+    const loopingLines = 'The model is stuck repeating this exact sentence over and over again.\n'.repeat(6)
+    expect(isDegenerateRepetition(loopingLines)).toBe(true)
+
+    let call = 0
+    const client = new LlmClient({
+      hostLlmCallback: async () => (++call === 1 ? loopingLines : prettyJson),
+      distillChain: [
+        { kind: 'dsh', provider: 'p1', model: 'looping' },
+        { kind: 'dsh', provider: 'p2', model: 'pretty' },
+      ],
+    })
+    const res = await client.complete({ layer: 'l1', system: 's', prompt: 'p' })
+    expect(res.model).toBe('pretty')
+    expect(res.text).toBe(prettyJson)
+  })
+
+  it('excludes custom-path rp nodes and never merges core with work in consolidator', async () => {
+    const db = makeDb()
+    db.upsertByExtKey({
+      extKey: 'custom-rp-1',
+      bankId: 'repo:mix',
+      scope: 'rp',
+      family: 'chat',
+      path: '/custom/tavern/',
+      name: 'Tavern Note Alpha',
+      content: 'Roleplay tavern event alpha',
+      keywords: 'tavern event alpha',
+      source: 'auto',
+    })
+    db.upsertByExtKey({
+      extKey: 'custom-rp-2',
+      bankId: 'repo:mix',
+      scope: 'rp',
+      family: 'chat',
+      path: '/custom/tavern/',
+      name: 'Tavern Note Beta',
+      content: 'Roleplay tavern event beta',
+      keywords: 'tavern event beta',
+      source: 'auto',
+    })
+
+    db.upsertByExtKey({
+      extKey: 'core-item',
+      bankId: 'repo:mix',
+      scope: 'core',
+      family: 'chat',
+      path: '/shared/prefs/',
+      name: 'Editor Theme Pref',
+      content: 'Prefers dark mode in general chat',
+      keywords: 'editor theme dark',
+      source: 'auto',
+    })
+    db.upsertByExtKey({
+      extKey: 'work-item',
+      bankId: 'repo:mix',
+      scope: 'work',
+      family: 'work',
+      path: '/shared/prefs/',
+      name: 'Editor Theme Rule',
+      content: 'Prefers dark mode in project workspace',
+      keywords: 'editor theme dark',
+      source: 'auto',
+    })
+
+    const llmComplete = vi.fn(async () => ({ text: '{"summaries":[]}', attempts: 1 }))
+    const consolidator = new MemoryConsolidatorV3({ complete: llmComplete }, db)
+    const report = await consolidator.consolidate({ bankId: 'repo:mix', dryRun: true })
+
+    expect(report.clusters).toEqual([])
+    expect(llmComplete).not.toHaveBeenCalled()
+  })
+
+  it('does not starve target-bank conflict detection behind newer rp or other-bank rows', async () => {
+    const db = makeDb()
+    const raw = (db as unknown as { db: { prepare: (s: string) => { run: (...args: unknown[]) => void } } }).db
+    const baseTs = Date.now() - 60_000
+
+    const stale = db.upsertByExtKey({
+      extKey: 'target-stale',
+      bankId: 'repo:target',
+      scope: 'work',
+      family: 'work',
+      path: '/work/server/',
+      name: 'Old API Port',
+      content: 'API listens on port 3000',
+      keywords: 'api port listen',
+      source: 'auto',
+    })
+    raw.prepare('UPDATE nodes SET created_at = ?, updated_at = ? WHERE id = ?').run(baseTs - 10_000, baseTs - 10_000, Number(stale.id))
+
+    const fresh = db.upsertByExtKey({
+      extKey: 'target-fresh',
+      bankId: 'repo:target',
+      scope: 'work',
+      family: 'work',
+      path: '/work/server/',
+      name: 'New API Port',
+      content: 'API listens on port 4890',
+      keywords: 'api port listen',
+      source: 'auto',
+    })
+    raw.prepare('UPDATE nodes SET created_at = ?, updated_at = ? WHERE id = ?').run(baseTs + 1_000, baseTs + 1_000, Number(fresh.id))
+
+    // Seed 25 newer rp rows in repo:target and 25 newer work rows in repo:other (50 distractions).
+    for (let i = 0; i < 25; i++) {
+      const rpNode = db.upsertByExtKey({
+        extKey: `rp-noise-${i}`,
+        bankId: 'repo:target',
+        scope: 'rp',
+        family: 'chat',
+        name: `RP Noise ${i}`,
+        content: `RP tavern chatter ${i}`,
+        source: 'auto',
+      })
+      const otherNode = db.upsertByExtKey({
+        extKey: `other-noise-${i}`,
+        bankId: 'repo:other',
+        scope: 'work',
+        family: 'work',
+        name: `Other Noise ${i}`,
+        content: `Other repo work note ${i}`,
+        source: 'auto',
+      })
+      const newerTs = baseTs + 10_000 + i * 100
+      raw.prepare('UPDATE nodes SET created_at = ?, updated_at = ? WHERE id = ?').run(newerTs, newerTs, Number(rpNode.id))
+      raw.prepare('UPDATE nodes SET created_at = ?, updated_at = ? WHERE id = ?').run(newerTs, newerTs, Number(otherNode.id))
+    }
+
+    const report = await runCompaction(
+      {
+        db,
+        llm: {
+          complete: async () => ({
+            text: JSON.stringify({
+              conflicts: [{ old_id: stale.id, new_id: fresh.id, reason: 'port moved 3000 -> 4890' }],
+            }),
+            attempts: 1,
+          }),
+        },
+      },
+      'repo:target',
+      { sinceTs: baseTs, enableAutoEvolve: false, enableAutoMerge: false },
+    )
+
+    expect(report.errors).toEqual([])
+    expect(report.conflicts).toBe(1)
+    expect(db.getNode(stale.id)?.status).toBe('superseded')
+    expect(db.getNode(stale.id)?.merged_into).toBe(fresh.id)
+  })
+})

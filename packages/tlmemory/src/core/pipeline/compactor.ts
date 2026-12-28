@@ -3,6 +3,7 @@
 // zero-LLM mergeSimilarDirectories(0.55), and shared-scope cluster consolidation.
 // Hard constraint: zero cordis / dsh-* / schemastery / extractor imports.
 
+import type { SqlDatabase } from '../../sqlite.js'
 import type { MemoryDB, StoredMemoryNode } from '../db.js'
 import { extractJsonPayload, sanitizeErrorMessage, type LlmClient, type PipelineLogger } from './llm-client.js'
 import type { ConsolidateReport } from './consolidator.js'
@@ -85,6 +86,40 @@ function parseConflictResponse(
   }
 }
 
+function listRecentConflictLeaves(
+  db: MemoryDB,
+  bankId: string,
+  sinceTs: number,
+  excludeRpLore: boolean,
+  limit: number,
+): StoredMemoryNode[] {
+  const where: string[] = [
+    'is_leaf = 1',
+    "source = 'auto'",
+    "status = 'confirmed'",
+    'created_at >= ?',
+  ]
+  const params: unknown[] = [sinceTs]
+  if (bankId) {
+    where.push('tree_type = ?')
+    params.push(bankId)
+  }
+  if (excludeRpLore) {
+    where.push("scope NOT IN ('rp', 'lore')")
+  }
+  params.push(Math.max(1, Math.trunc(limit)))
+  const raw = (db as unknown as { db: SqlDatabase }).db
+  const rows = raw
+    .prepare(`SELECT id FROM nodes WHERE ${where.join(' AND ')} ORDER BY created_at DESC LIMIT ?`)
+    .all(...params) as Array<{ id: number | string }>
+  const out: StoredMemoryNode[] = []
+  for (const row of rows) {
+    const node = db.getNode(String(row.id))
+    if (node) out.push(node)
+  }
+  return out
+}
+
 async function detectAndSupersedeConflicts(
   deps: CompactionDeps,
   bankId: string,
@@ -94,10 +129,7 @@ async function detectAndSupersedeConflicts(
 ): Promise<number> {
   if (!deps.llm) return 0
 
-  let batch = deps.db.listLeavesCreatedSince(sinceTs, MAX_CONFLICT_BATCH * 2)
-  if (bankId) batch = batch.filter((node) => node.tree_type === bankId)
-  if (excludeRpLore) batch = batch.filter((node) => !ISOLATED_SCOPES.has(String(node.scope).toLowerCase()))
-  batch = batch.slice(0, MAX_CONFLICT_BATCH)
+  const batch = listRecentConflictLeaves(deps.db, bankId, sinceTs, excludeRpLore, MAX_CONFLICT_BATCH)
   if (batch.length === 0) return 0
 
   const batchIds = new Set(batch.map((node) => node.id))
