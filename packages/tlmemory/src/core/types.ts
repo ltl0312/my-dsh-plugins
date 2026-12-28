@@ -146,7 +146,11 @@ export function stripReservedMeta(meta: unknown): Record<string, unknown> {
   return out
 }
 
-/** Unified v3 memory node record (backward compatible with v2 `nodes` rows). */
+/**
+ * Unified v3 memory node record (backward compatible with v2 `nodes` rows).
+ * Node ID references (`id`, `parent_id`, `merged_into`, `superseded_by`) are normalized to
+ * `string`; SQLite `INTEGER` rowids convert via `String(row.id)` at the DB boundary (matching v2 `MemoryNode`).
+ */
 export interface MemoryNodeV3 {
   id: string
   tree_type: string
@@ -165,7 +169,7 @@ export interface MemoryNodeV3 {
   source: string
   status: MemoryStatusV3
   last_injected_at: number
-  merged_into?: number | null
+  merged_into?: string | null
   created_at: number
   updated_at: number
   // v3 cross-agent / validity / provenance extensions

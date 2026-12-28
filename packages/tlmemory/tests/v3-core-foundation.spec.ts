@@ -2,7 +2,24 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+const mockGitFailure = vi.hoisted(() => ({ error: null as Error | null }))
+
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:child_process')>()
+  return {
+    ...actual,
+    execFileSync: ((...args: Parameters<typeof actual.execFileSync>) => {
+      if (mockGitFailure.error && args[0] === 'git') {
+        const err = mockGitFailure.error
+        mockGitFailure.error = null
+        throw err
+      }
+      return actual.execFileSync(...args)
+    }) as typeof actual.execFileSync,
+  }
+})
 import {
   defaultDbPath,
   defaultHomeDir,
@@ -57,6 +74,7 @@ function runGit(cwd: string, args: string[]): string {
 }
 
 afterEach(() => {
+  mockGitFailure.error = null
   for (const [key, value] of savedEnv.entries()) {
     if (value === undefined) delete process.env[key]
     else process.env[key] = value
@@ -159,6 +177,20 @@ describe('v3 config-store', () => {
     expect(fromBank.maxRecallCount).toBe(15)
     expect(fromBank.enableAutoMerge).toBe(false)
     expect(fromBank.distill.model).toBe('codex-mini')
+  })
+
+  it('uses harness-specific defaultPolicy when loading config for tlrp', () => {
+    const home = makeTempDir('tlmem-v3-tlrp-')
+    expect(loadConfig({ homeDir: home, harness: 'tlrp' }).defaultPolicy).toEqual({
+      readFamilies: ['chat'],
+      writeFamily: 'chat',
+      partitions: ['rp', 'lore', 'core'],
+      includePersonaChatReadOnly: false,
+      excludeRpLore: false,
+    })
+
+    savePrivateConfig({ defaultPolicy: { excludeRpLore: true } }, home)
+    expect(loadConfig({ homeDir: home, harness: 'tlrp' }).defaultPolicy.excludeRpLore).toBe(true)
   })
 
   it('never leaks secret values in error messages when config.json is malformed', () => {
@@ -271,6 +303,21 @@ describe('v3 scope resolver', () => {
     const plainDir = makeTempDir('tlmem-v3-plain-')
     expect(resolveGitCommonRoot(plainDir)).toBeNull()
   }, 15000)
+
+  it('marks probeFailed when git probe fails unexpectedly', () => {
+    const dir = makeTempDir('tlmem-v3-probe-err-')
+    const cfg = loadConfig({ homeDir: makeTempDir('tlmem-v3-probe-home-') })
+    const timeoutErr = Object.assign(new Error('ETIMEDOUT'), { code: 'ETIMEDOUT' })
+    mockGitFailure.error = timeoutErr
+    expect(resolveGitCommonRoot(dir)).toBe('probe_error')
+
+    mockGitFailure.error = timeoutErr
+    const resolved = resolveBank(dir, cfg)
+    expect(resolved.isGit).toBe(false)
+    expect(resolved.probeFailed).toBe(true)
+    expect(resolved.repoKey).toBe(projectScopeOf(dir))
+    expect(resolved.bankId).toBe(projectScopeOf(dir))
+  })
 
   it('returns work policy with read-only persona and excluded rp/lore for antigravity and codex', () => {
     for (const harness of ['antigravity', 'codex']) {

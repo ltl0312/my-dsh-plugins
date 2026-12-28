@@ -22,6 +22,8 @@ export interface ResolvedBank {
   repoKey: string
   workspaceId: string | null
   isGit: boolean
+  /** Set to `true` only when the git probe suffered an unexpected failure/timeout (`'probe_error'`). */
+  probeFailed?: boolean
 }
 
 function sanitizeSegment(seg: unknown): string {
@@ -112,7 +114,8 @@ export function resolveBank(cwd: string, cfg: Pick<TLMemoryConfigV3, 'bankMap'>)
 
   const normCwd = normalizeRoot(rawCwd)
   const gitRoot = resolveGitCommonRoot(rawCwd)
-  const isGit = typeof gitRoot === 'string' && gitRoot !== 'probe_error'
+  const probeFailed = gitRoot === 'probe_error'
+  const isGit = typeof gitRoot === 'string' && !probeFailed
   const canonicalRoot = isGit ? gitRoot : rawCwd
   const repoKey = projectScopeOf(canonicalRoot)
   const workspaceId = normalizeRoot(canonicalRoot) || normCwd || null
@@ -123,6 +126,7 @@ export function resolveBank(cwd: string, cfg: Pick<TLMemoryConfigV3, 'bankMap'>)
     repoKey,
     workspaceId,
     isGit,
+    ...(probeFailed ? { probeFailed: true } : {}),
   }
 }
 

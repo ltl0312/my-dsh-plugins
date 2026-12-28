@@ -219,7 +219,7 @@ function normalizeLayer(raw: Record<string, unknown> | undefined): Record<string
   return copy
 }
 
-function defaultConfig(homeDir: string): TLMemoryConfigV3 {
+function defaultConfig(homeDir: string, harness?: string): TLMemoryConfigV3 {
   return {
     homeDir,
     dbPath: path.join(os.homedir(), '.dsh', 'tlmemory.db'),
@@ -233,7 +233,7 @@ function defaultConfig(homeDir: string): TLMemoryConfigV3 {
     enableAutoEvolve: true,
     requireReview: false,
     bankMap: {},
-    defaultPolicy: defaultPolicyForHarness('default'),
+    defaultPolicy: defaultPolicyForHarness(harness ?? 'default'),
     distill: { kind: 'dsh' },
     harnesses: {},
     banks: {},
@@ -270,7 +270,7 @@ export function loadConfig(opts: LoadConfigOptions = {}): TLMemoryConfigV3 {
   const harnessesRaw = isPlainObject(fileRaw.harnesses) ? sanitizeKeyCopy(fileRaw.harnesses) : {}
   const banksRaw = isPlainObject(fileRaw.banks) ? sanitizeKeyCopy(fileRaw.banks) : {}
 
-  const base = defaultConfig(homeDir) as unknown as Record<string, unknown>
+  const base = defaultConfig(homeDir, opts.harness) as unknown as Record<string, unknown>
   const envLayer = normalizeLayer(readEnvLayer() as Record<string, unknown>)
   const fileLayer = normalizeLayer(fileRaw)
 
