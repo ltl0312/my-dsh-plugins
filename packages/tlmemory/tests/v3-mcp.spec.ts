@@ -764,4 +764,82 @@ describe('v3 shared tool definitions & stdio MCP server', () => {
     expect((retryRes.responses[0].result as { isError?: boolean }).isError).toBe(true)
     expect(parseToolText(retryRes.responses[1].result).ok).toBe(true)
   })
+
+  it('refuses memory_consolidate compact: true unless dryRun: false without calling daemon', async () => {
+    const daemon = await createRunningDaemon()
+    const fetchSpy = vi.fn(globalThis.fetch)
+    const client = new DaemonClient({
+      baseUrl: daemon.baseUrl,
+      token: daemon.token,
+      fetchImpl: fetchSpy,
+    })
+
+    const res = await runStdioSession(
+      [
+        {
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: 'memory_consolidate', arguments: { compact: true } },
+        },
+        {
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: { name: 'memory_consolidate', arguments: { compact: true, dryRun: true } },
+        },
+      ],
+      { client },
+    )
+
+    for (const r of res.responses) {
+      const result = r.result as { isError?: boolean }
+      expect(result.isError).toBe(true)
+      expect(String(parseToolText(r.result).error)).toMatch(/dry-run/i)
+    }
+    const consolidateCalls = fetchSpy.mock.calls.filter(([url]) =>
+      String(url).endsWith('/api/consolidate'),
+    )
+    expect(consolidateCalls).toHaveLength(0)
+  })
+
+  it('prevents tlmemory_delete with tree_scope: project from matching or deleting a global node', async () => {
+    const daemon = await createRunningDaemon()
+    const globalLeaf = daemon.db.createLeaf('global', 'manual', 'foo', 'Global rule foo', ['foo'])
+    daemon.db.applyNodeV3Fields(globalLeaf.id, { visibility: 'global', scope: 'core' })
+
+    const fetchSpy = vi.fn(globalThis.fetch)
+    const client = new DaemonClient({
+      baseUrl: daemon.baseUrl,
+      token: daemon.token,
+      fetchImpl: fetchSpy,
+    })
+
+    const res = await runStdioSession(
+      [
+        {
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: {
+            name: 'tlmemory_delete',
+            arguments: { rule_name: 'foo', tree_scope: 'project', confirm: true },
+          },
+        },
+      ],
+      { client },
+    )
+
+    const result = res.responses[0].result as { isError?: boolean }
+    expect(result.isError).toBe(true)
+    expect(daemon.db.getNode(globalLeaf.id)).not.toBeNull()
+
+    const listCall = fetchSpy.mock.calls.find(([url]) => String(url).includes('/api/nodes?'))
+    expect(listCall).toBeDefined()
+    expect(String(listCall![0])).toContain('visibility=workspace')
+    const deleteCalls = fetchSpy.mock.calls.filter(
+      ([, init]) => String(init?.method ?? '').toUpperCase() === 'DELETE',
+    )
+    expect(deleteCalls).toHaveLength(0)
+  })
 })

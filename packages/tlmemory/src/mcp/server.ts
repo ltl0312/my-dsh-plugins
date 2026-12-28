@@ -386,12 +386,24 @@ export class McpServer {
           if (!ruleName) return errorText('id (or legacy rule_name) is required', rawName)
           const params = new URLSearchParams({ leavesOnly: 'true' })
           if (args.treeScope === 'global') params.set('bankId', 'global')
-          const listRes = await client.request<{ data?: Array<{ id: string; name: string }> }>(
+          if (args.treeScope === 'project') params.set('visibility', 'workspace')
+          const listRes = await client.request<{
+            data?: Array<{ id: string; name: string; tree_type?: string; visibility?: string }>
+          }>(
             'GET',
             `/api/nodes?${params.toString()}`,
           )
           if (!listRes.ok) return this.daemonFailure(rawName, listRes)
-          const matches = (listRes.data?.data ?? []).filter((n) => n.name === ruleName)
+          const matches = (listRes.data?.data ?? []).filter((n) => {
+            if (n.name !== ruleName) return false
+            if (
+              args.treeScope === 'project' &&
+              (n.tree_type === 'global' || n.visibility === 'global')
+            ) {
+              return false
+            }
+            return true
+          })
           if (matches.length === 0) {
             return errorText(`Memory node '${ruleName}' not found`, rawName)
           }
@@ -490,6 +502,12 @@ export class McpServer {
       case 'memory_consolidate': {
         if (args.revertMergeId !== undefined) {
           return errorText('revertMergeId is not supported by the v3 daemon HTTP API yet', rawName)
+        }
+        if (args.compact === true && args.dryRun !== false) {
+          return errorText(
+            'Compaction does not support dry-run preview yet; pass dryRun: false to run compaction',
+            rawName,
+          )
         }
         if (args.listPartitions === true) {
           const res = await client.request<{ data?: unknown[] }>('GET', '/api/partitions')
