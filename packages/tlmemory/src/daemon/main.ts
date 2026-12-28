@@ -1,0 +1,237 @@
+// packages/tlmemory/src/daemon/main.ts
+// CLI entrypoint for the single-instance tlmemory v3 daemon: start | status | stop.
+
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { defaultHomeDir, ensureAuthToken, loadConfig } from '../core/config-store.js'
+import { MemoryDB } from '../core/db.js'
+import { LlmClient } from '../core/pipeline/llm-client.js'
+import {
+  probeHealth,
+  readDaemonInfo,
+  removeDaemonInfo,
+  writeDaemonInfo,
+} from './client.js'
+import { DAEMON_VERSION, DaemonServer } from './server.js'
+
+export interface ParsedDaemonArgs {
+  command: 'start' | 'status' | 'stop'
+  port?: number
+  home?: string
+  db?: string
+}
+
+export function parseDaemonArgs(argv: readonly string[]): ParsedDaemonArgs {
+  let command: 'start' | 'status' | 'stop' = 'start'
+  let port: number | undefined
+  let home: string | undefined
+  let db: string | undefined
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]
+    if (arg === 'start' || arg === 'status' || arg === 'stop') {
+      command = arg
+      continue
+    }
+    if (arg === '--port' && argv[i + 1] !== undefined) {
+      const num = Number.parseInt(argv[++i], 10)
+      if (Number.isInteger(num) && num > 0 && num <= 65535) port = num
+      continue
+    }
+    if (arg.startsWith('--port=')) {
+      const num = Number.parseInt(arg.slice('--port='.length), 10)
+      if (Number.isInteger(num) && num > 0 && num <= 65535) port = num
+      continue
+    }
+    if (arg === '--home' && argv[i + 1] !== undefined) {
+      home = argv[++i]
+      continue
+    }
+    if (arg.startsWith('--home=')) {
+      home = arg.slice('--home='.length)
+      continue
+    }
+    if (arg === '--db' && argv[i + 1] !== undefined) {
+      db = argv[++i]
+      continue
+    }
+    if (arg.startsWith('--db=')) {
+      db = arg.slice('--db='.length)
+    }
+  }
+
+  return { command, port, home, db }
+}
+
+function readExistingToken(homeDir: string): string | null {
+  try {
+    const token = fs.readFileSync(path.join(homeDir, 'auth.token'), 'utf8').trim()
+    return token.length > 0 ? token : null
+  } catch {
+    return null
+  }
+}
+
+async function runStart(args: ParsedDaemonArgs): Promise<number> {
+  const homeDir = defaultHomeDir(args.home)
+  const cfg = loadConfig({ homeDir })
+  const dbPath = args.db ?? cfg.dbPath
+  const port = args.port ?? cfg.serverPort
+  const token = ensureAuthToken(homeDir)
+
+  const db = new MemoryDB(dbPath)
+  const llm =
+    cfg.distill.kind === 'openai-compat'
+      ? new LlmClient({ db, distillChain: [cfg.distill] })
+      : null
+
+  let cleanedUp = false
+  let server: DaemonServer | null = null
+  const cleanupAndExit = async (code: number): Promise<void> => {
+    if (cleanedUp) return
+    cleanedUp = true
+    removeDaemonInfo(homeDir, process.pid)
+    try {
+      await server?.stop()
+    } catch {
+      /* ignore */
+    }
+    try {
+      db.close()
+    } catch {
+      /* ignore */
+    }
+    process.exit(code)
+  }
+
+  server = new DaemonServer({
+    db,
+    dbPath,
+    homeDir,
+    port,
+    token,
+    config: cfg,
+    llm,
+    onShutdown: () => {
+      void cleanupAndExit(0)
+    },
+  })
+
+  const outcome = await server.start()
+  if (outcome === 'delegated') {
+    db.close()
+    return 0
+  }
+  if (outcome !== 'bound') {
+    db.close()
+    return 1
+  }
+
+  writeDaemonInfo(homeDir, {
+    pid: process.pid,
+    port: server.getPort(),
+    host: '127.0.0.1',
+    baseUrl: server.getBaseUrl(),
+    dbPath,
+    version: DAEMON_VERSION,
+    startedAt: Date.now(),
+  })
+
+  process.once('SIGINT', () => {
+    void cleanupAndExit(0)
+  })
+  process.once('SIGTERM', () => {
+    void cleanupAndExit(0)
+  })
+  // Keep alive until signal or POST /api/admin/shutdown.
+  await new Promise<void>(() => {})
+  return 0
+}
+
+async function runStatus(args: ParsedDaemonArgs): Promise<number> {
+  const homeDir = defaultHomeDir(args.home)
+  const info = readDaemonInfo(homeDir)
+  if (!info || !(await probeHealth(info.baseUrl, 500))) {
+    process.stdout.write(`${JSON.stringify({ running: false })}\n`)
+    return 1
+  }
+  process.stdout.write(
+    `${JSON.stringify({
+      running: true,
+      pid: info.pid,
+      port: info.port,
+      baseUrl: info.baseUrl,
+      version: info.version,
+    })}\n`,
+  )
+  return 0
+}
+
+async function runStop(args: ParsedDaemonArgs): Promise<number> {
+  const homeDir = defaultHomeDir(args.home)
+  const info = readDaemonInfo(homeDir)
+  if (!info) {
+    process.stdout.write(`${JSON.stringify({ stopped: true, reason: 'not_running' })}\n`)
+    return 0
+  }
+
+  const healthyBefore = await probeHealth(info.baseUrl, 500)
+  if (!healthyBefore) {
+    removeDaemonInfo(homeDir, info.pid)
+    process.stdout.write(`${JSON.stringify({ stopped: true, reason: 'stale_discovery' })}\n`)
+    return 0
+  }
+
+  const token = readExistingToken(homeDir)
+  if (!token) {
+    process.stdout.write(`${JSON.stringify({ stopped: false, reason: 'missing_token' })}\n`)
+    return 1
+  }
+
+  try {
+    await fetch(`${info.baseUrl}/api/admin/shutdown`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(1500),
+    })
+  } catch {
+    /* verify below */
+  }
+
+  const deadline = Date.now() + 3_000
+  while (Date.now() < deadline) {
+    if (!(await probeHealth(info.baseUrl, 300))) {
+      removeDaemonInfo(homeDir, info.pid)
+      process.stdout.write(`${JSON.stringify({ stopped: true })}\n`)
+      return 0
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+
+  process.stdout.write(`${JSON.stringify({ stopped: false, reason: 'timeout' })}\n`)
+  return 1
+}
+
+export async function runDaemonCli(argv: readonly string[]): Promise<number> {
+  const args = parseDaemonArgs(argv)
+  if (args.command === 'status') return runStatus(args)
+  if (args.command === 'stop') return runStop(args)
+  return runStart(args)
+}
+
+function isMainModule(): boolean {
+  const entry = process.argv[1]
+  if (!entry) return false
+  try {
+    return path.resolve(entry) === path.resolve(fileURLToPath(import.meta.url))
+  } catch {
+    return false
+  }
+}
+
+if (isMainModule()) {
+  void runDaemonCli(process.argv.slice(2)).then((code) => {
+    process.exitCode = code
+  })
+}
