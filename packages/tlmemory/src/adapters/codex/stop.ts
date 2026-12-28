@@ -86,7 +86,7 @@ export async function runStopWorker(payloadPath: string, deps: StopWorkerDeps = 
     if (!rawTranscript) return
 
     const rollout = parseCodexRollout(rawTranscript)
-    if (!rollout.isInteractive || rollout.messages.length === 0) return
+    if (!rollout.isInteractive || !rollout.completeContent || rollout.messages.length === 0) return
 
     const homeDir = defaultHomeDir(deps.homeDir)
     const sessionId =
@@ -102,7 +102,7 @@ export async function runStopWorker(payloadPath: string, deps: StopWorkerDeps = 
     const cursorStore = new RetainCursorStore(path.join(homeDir, RETAIN_CURSOR_FILE))
     const key = `codex:retain:${sessionId}`
     const prev = cursorStore.get(key)
-    const diff = cursorStore.inspect(key, rawTranscript)
+    const diff = cursorStore.inspect(key, rollout.completeContent)
     const paths = buildContinuationPaths(prev?.paths ?? [], transcriptPath)
     const sliceFrom = diff.mode === 'append' ? diff.appendFromIndex : 0
     const delta = rollout.messages.slice(sliceFrom)
@@ -143,7 +143,7 @@ export async function runStopWorker(payloadPath: string, deps: StopWorkerDeps = 
     if (!res) return
 
     cursorStore.commit(key, {
-      content: rawTranscript,
+      content: rollout.completeContent,
       itemCount: rollout.messages.length,
       paths,
       mode: diff.mode,

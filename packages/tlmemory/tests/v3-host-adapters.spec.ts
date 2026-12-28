@@ -27,6 +27,7 @@ import {
 } from '../src/adapters/antigravity/templates.js'
 import {
   buildContinuationPaths,
+  cleanCodexUserText,
   formatCodexOutput,
   isCodexIgnoredNoise,
   parseCodexRollout,
@@ -332,8 +333,142 @@ describe('Codex rollout parser & hooks', () => {
     ])
 
     expect(isCodexIgnoredNoise('<environment_context>x</environment_context>')).toBe(true)
+    expect(isCodexIgnoredNoise('<environment_context>unclosed\nFix the retry bug')).toBe(true)
     expect(isCodexIgnoredNoise('# AGENTS.md instructions for repo')).toBe(true)
     expect(isCodexIgnoredNoise('Refactor daemon auth check')).toBe(false)
+    expect(isCodexIgnoredNoise('<environment_context>cwd=D:/repo</environment_context>\nFix the retry bug')).toBe(
+      false,
+    )
+  })
+
+  it('strips closed boilerplate blocks while preserving real user prompt text', () => {
+    expect(cleanCodexUserText('<environment_context>cwd=D:/repo</environment_context>\nFix the retry bug')).toBe(
+      'Fix the retry bug',
+    )
+    expect(cleanCodexUserText('<INSTRUCTIONS>internal</INSTRUCTIONS>\nAdd cursor test')).toBe('Add cursor test')
+    expect(cleanCodexUserText('<environment_context>cwd=D:/repo</environment_context>')).toBe('')
+    expect(cleanCodexUserText('<environment_context>unclosed\nFix the retry bug')).toBe('')
+
+    const rollout = [
+      JSON.stringify({ type: 'session_meta', payload: { id: 's-env', originator: 'codex_cli_rs', cwd: 'D:/repo' } }),
+      JSON.stringify({
+        type: 'response_item',
+        payload: {
+          role: 'user',
+          content: [{ type: 'input_text', text: '<environment_context>cwd=D:/repo</environment_context>\nFix the retry bug' }],
+        },
+      }),
+      JSON.stringify({
+        type: 'response_item',
+        payload: { role: 'assistant', content: [{ type: 'text', text: 'On it.' }] },
+      }),
+      JSON.stringify({
+        type: 'event_msg',
+        payload: {
+          type: 'item_completed',
+          item: {
+            type: 'UserMessage',
+            content: [{ type: 'text', text: '<INSTRUCTIONS>internal</INSTRUCTIONS>\nAdd cursor test' }],
+          },
+        },
+      }),
+    ].join('\n')
+
+    const parsed = parseCodexRollout(rollout)
+    expect(parsed.userMessages.map((m) => m.text)).toEqual(['Fix the retry bug', 'Add cursor test'])
+  })
+
+  it('reconciles response_item -> item_completed per turn and appends cleanly across torn trailing JSONL lines', async () => {
+    const dir = makeTempDir()
+    const codexFile = path.join(dir, 'codex-turns.jsonl')
+    const agFile = path.join(dir, 'ag-torn.jsonl')
+
+    // (a) Codex Stop #1: Turn 1 response_item only + torn trailing line
+    const turn1Lines = [
+      JSON.stringify({ type: 'session_meta', payload: { id: 'sess-reconcile', originator: 'codex_cli_rs', cwd: dir } }),
+      JSON.stringify({ type: 'response_item', payload: { role: 'user', content: [{ type: 'input_text', text: 'Turn 1 question' }] } }),
+      JSON.stringify({ type: 'response_item', payload: { role: 'assistant', content: [{ type: 'text', text: 'Turn 1 answer' }] } }),
+    ]
+    fs.writeFileSync(codexFile, `${turn1Lines.join('\n')}\n{"type":"event_msg","payload":{"type":"item_comp`, 'utf8')
+
+    const codexRetain = vi.fn().mockResolvedValue({ status: 'accepted', receiptId: 'r1' })
+    const codexDeps = {
+      homeDir: dir,
+      ensureDaemonFn: vi.fn().mockResolvedValue({ baseUrl: 'http://127.0.0.1:4890', token: 't' }),
+      clientFactory: () => ({ retain: codexRetain }) as never,
+    }
+
+    const p1 = path.join(dir, 'cx-p1.json')
+    fs.writeFileSync(p1, JSON.stringify({ session_id: 'sess-reconcile', transcript_path: codexFile, cwd: dir }), 'utf8')
+    await runCodexStopWorker(p1, codexDeps)
+
+    expect(codexRetain).toHaveBeenCalledTimes(1)
+    expect((codexRetain.mock.calls[0][0] as { messages: Array<{ content: string }> }).messages.map((m) => m.content)).toEqual([
+      'Turn 1 question',
+      'Turn 1 answer',
+    ])
+
+    // Codex Stop #2: torn line completed + Turn 2 item_completed appended
+    const turn2Lines = [
+      ...turn1Lines,
+      JSON.stringify({
+        type: 'event_msg',
+        payload: { type: 'item_completed', item: { type: 'UserMessage', content: [{ type: 'text', text: 'Turn 2 question' }] } },
+      }),
+      JSON.stringify({
+        type: 'event_msg',
+        payload: { type: 'item_completed', item: { type: 'AgentMessage', content: [{ type: 'text', text: 'Turn 2 answer' }] } },
+      }),
+    ]
+    fs.writeFileSync(codexFile, turn2Lines.join('\n'), 'utf8')
+
+    const p2 = path.join(dir, 'cx-p2.json')
+    fs.writeFileSync(p2, JSON.stringify({ session_id: 'sess-reconcile', transcript_path: codexFile, cwd: dir }), 'utf8')
+    await runCodexStopWorker(p2, codexDeps)
+
+    expect(codexRetain).toHaveBeenCalledTimes(2)
+    expect((codexRetain.mock.calls[1][0] as { messages: Array<{ content: string }> }).messages.map((m) => m.content)).toEqual([
+      'Turn 2 question',
+      'Turn 2 answer',
+    ])
+    const cxCursor = new RetainCursorStore(path.join(dir, 'retain-cursor.json')).get('codex:retain:sess-reconcile')
+    expect(cxCursor?.mode).toBe('append')
+    expect(cxCursor?.itemCount).toBe(4)
+
+    // (b) Antigravity Stop #1 with torn trailing line -> Stop #2 completing it must append (not replace)
+    const agTurn1 = [
+      JSON.stringify({ type: 'USER_INPUT', content: '<USER_REQUEST>AG turn 1</USER_REQUEST>' }),
+      JSON.stringify({ type: 'PLANNER_RESPONSE', content: 'AG reply 1' }),
+    ]
+    fs.writeFileSync(agFile, `${agTurn1.join('\n')}\n{"type":"USER_INPUT","content":"<USER_REQ`, 'utf8')
+
+    const agRetain = vi.fn().mockResolvedValue({ status: 'accepted', receiptId: 'r2' })
+    const agDeps = {
+      homeDir: dir,
+      ensureDaemonFn: vi.fn().mockResolvedValue({ baseUrl: 'http://127.0.0.1:4890', token: 't' }),
+      clientFactory: () => ({ retain: agRetain }) as never,
+    }
+
+    const ap1 = path.join(dir, 'ag-p1.json')
+    fs.writeFileSync(ap1, JSON.stringify({ conversationId: 'ag-torn', transcriptPath: agFile, workspacePaths: [dir] }), 'utf8')
+    await runAgStopWorker(ap1, agDeps)
+
+    fs.writeFileSync(
+      agFile,
+      [...agTurn1, JSON.stringify({ type: 'USER_INPUT', content: '<USER_REQUEST>AG turn 2</USER_REQUEST>' })].join('\n'),
+      'utf8',
+    )
+    const ap2 = path.join(dir, 'ag-p2.json')
+    fs.writeFileSync(ap2, JSON.stringify({ conversationId: 'ag-torn', transcriptPath: agFile, workspacePaths: [dir] }), 'utf8')
+    await runAgStopWorker(ap2, agDeps)
+
+    expect(agRetain).toHaveBeenCalledTimes(2)
+    expect((agRetain.mock.calls[1][0] as { messages: Array<{ content: string }> }).messages.map((m) => m.content)).toEqual([
+      'AG turn 2',
+    ])
+    const agCursor = new RetainCursorStore(path.join(dir, 'retain-cursor.json')).get('antigravity:retain:ag-torn')
+    expect(agCursor?.mode).toBe('append')
+    expect(agCursor?.itemCount).toBe(3)
   })
 
   it('preserves continuation file paths in RetainCursorStore across rollout files', async () => {
@@ -467,6 +602,61 @@ describe('templates & install-agents.mjs (temp $HOME)', () => {
 
     const twice = mergeCodexConfigToml(once, 'D:\\Code\\tlmemory\\dist\\mcp.js')
     expect(twice).toBe(once)
+  })
+
+  it('mergeCodexConfigToml handles [features] # comment, multiline ["item"] arrays, and removes [mcp_servers.tlmemory.env]', () => {
+    const tricky = [
+      '[features] # feature flags',
+      'nested = [',
+      '  ["item"],',
+      '  "hooks = false",',
+      ']',
+      'hooks = false',
+      '',
+      '[mcp_servers.tlmemory]',
+      'command = "old-node"',
+      'args = ["old.js"]',
+      '',
+      '[mcp_servers.tlmemory.env]',
+      'TLMEMORY_HARNESS = "old"',
+      '',
+      '[mcp_servers.other]',
+      'matrix = [',
+      '  ["[features]"],',
+      ']',
+      'command = "npx"',
+      '',
+    ].join('\n')
+
+    const once = mergeCodexConfigToml(tricky, 'D:\\Code\\tlmemory\\dist\\mcp.js')
+    expect(once).toContain('[features] # feature flags')
+    expect(once).toContain('  ["item"],')
+    expect(once).toContain('  "hooks = false",')
+    expect(once).toContain('\nhooks = true\n')
+    expect(once).not.toContain('\nhooks = false\n')
+    expect(once).not.toContain('[mcp_servers.tlmemory.env]')
+    expect(once).not.toContain('old-node')
+    expect(once).toContain('[mcp_servers.tlmemory]\ncommand = "node"\n')
+    expect(once).toContain('env = { TLMEMORY_HARNESS = "codex" }')
+    expect(once).toContain('[mcp_servers.other]')
+    expect(once).toContain('  ["[features]"],')
+
+    const twice = mergeCodexConfigToml(once, 'D:\\Code\\tlmemory\\dist\\mcp.js')
+    expect(twice).toBe(once)
+
+    // Verify install-agents.mjs produces the same clean TOML merge on disk.
+    const fakeHome = makeTempDir('tlmemory-toml-fix-')
+    const codexDir = path.join(fakeHome, '.codex')
+    fs.mkdirSync(codexDir, { recursive: true })
+    fs.writeFileSync(path.join(codexDir, 'config.toml'), tricky, 'utf8')
+    execFileSync(process.execPath, [installerScript, '--target', 'codex', '--home', fakeHome], {
+      windowsHide: true,
+    })
+    const installedToml = fs.readFileSync(path.join(codexDir, 'config.toml'), 'utf8')
+    expect(installedToml).not.toContain('[mcp_servers.tlmemory.env]')
+    expect(installedToml).toContain('\nhooks = true\n')
+    expect(installedToml).toContain('env = { TLMEMORY_HARNESS = "codex" }')
+    expect(installedToml).toContain('  ["item"],')
   })
 
   it('mergeCodexHooksJson is idempotent and preserves unrelated hooks', () => {

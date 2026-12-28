@@ -3,6 +3,7 @@
 // Hard constraint: zero cordis / dsh-* / schemastery imports.
 
 import {
+  completeJsonlPrefix,
   extractTextContent,
   parseJsonlLines,
 } from '../antigravity/transcript.js'
@@ -20,6 +21,7 @@ export interface ParsedCodexRollout {
   isInteractive: boolean
   userMessages: Array<{ index: number; text: string }>
   messages: CodexMessage[]
+  completeContent: string
 }
 
 export interface CodexHookOutput {
@@ -55,43 +57,48 @@ export function stripCodexInjectedTags(text: string): string {
     .trim()
 }
 
-/** Returns true when a Codex user item is host boilerplate, AGENTS.md instructions, or a compaction summary. */
-export function isCodexIgnoredNoise(text: string): boolean {
-  const trimmed = String(text ?? '').trim()
-  if (!trimmed) return true
-  if (IGNORED_NOISE_PATTERNS.some((re) => re.test(trimmed))) return true
-  const withoutBlocks = trimmed
+function stripCodexBoilerplateBlocks(text: string): string {
+  return stripCodexInjectedTags(text)
     .replace(ENV_CONTEXT_BLOCK_RE, '')
     .replace(INSTRUCTIONS_BLOCK_RE, '')
-    .replace(RELEVANT_MEMORIES_RE, '')
-    .replace(TLMEMORY_TAG_RE, '')
     .trim()
-  return withoutBlocks.length === 0
 }
 
-function cleanUserText(raw: string): string {
-  const stripped = stripCodexInjectedTags(raw)
-  if (!stripped || isCodexIgnoredNoise(stripped)) return ''
-  return stripped
+/** Returns true when a Codex user item contains only host boilerplate, AGENTS.md instructions, unclosed tags, or compaction summaries. */
+export function isCodexIgnoredNoise(text: string): boolean {
+  const withoutBlocks = stripCodexBoilerplateBlocks(text)
+  if (!withoutBlocks) return true
+  return IGNORED_NOISE_PATTERNS.some((re) => re.test(withoutBlocks))
+}
+
+/** Strips injected memory tags and closed boilerplate blocks, returning empty string if only noise remains. */
+export function cleanCodexUserText(raw: string): string {
+  const withoutBlocks = stripCodexBoilerplateBlocks(raw)
+  if (!withoutBlocks || IGNORED_NOISE_PATTERNS.some((re) => re.test(withoutBlocks))) return ''
+  return withoutBlocks
 }
 
 /**
  * Parses a Codex rollout JSONL file:
- * - Strips UTF-8 BOM and ignores torn trailing lines.
+ * - Strips UTF-8 BOM, ignores torn trailing lines, and returns byte-stable `completeContent`.
  * - Detects `session_meta.payload.originator` and marks `codex_exec` non-interactive.
- * - Prefers `event_msg.item_completed.UserMessage` (and `AgentMessage`) over fallback `response_item` entries.
- * - Drops `<environment_context>`, `AGENTS.md` instruction wrappers, and compaction summaries.
+ * - Reconciles `event_msg.item_completed.{UserMessage,AgentMessage}` per turn against fallback
+ *   `response_item` / `event_msg.{user_message,agent_message}` entries without dropping earlier fallback-only turns.
+ * - Strips closed `<environment_context>` / `<INSTRUCTIONS>` blocks before noise filtering.
  */
 export function parseCodexRollout(content: string): ParsedCodexRollout {
-  const lines = parseJsonlLines(content)
+  const completeContent = completeJsonlPrefix(content)
+  const lines = parseJsonlLines(completeContent)
   let originator: string | null = null
   let cwd: string | null = null
   let sessionId: string | null = null
 
-  const preferredUsers: Array<{ index: number; text: string }> = []
-  const fallbackUsers: Array<{ index: number; text: string }> = []
-  const preferredAssistants: Array<{ index: number; text: string }> = []
-  const fallbackAssistants: Array<{ index: number; text: string }> = []
+  const candidates: Array<{
+    index: number
+    role: 'user' | 'assistant'
+    content: string
+    source: 'preferred' | 'fallback'
+  }> = []
 
   for (const { index, entry } of lines) {
     const type = typeof entry.type === 'string' ? entry.type : ''
@@ -120,22 +127,22 @@ export function parseCodexRollout(content: string): ParsedCodexRollout {
         const item = payload.item as Record<string, unknown>
         const itemType = typeof item.type === 'string' ? item.type : ''
         if (itemType === 'UserMessage') {
-          const text = cleanUserText(extractTextContent(item.content ?? item.text ?? item.message))
-          if (text) preferredUsers.push({ index, text })
+          const text = cleanCodexUserText(extractTextContent(item.content ?? item.text ?? item.message))
+          if (text) candidates.push({ index, role: 'user', content: text, source: 'preferred' })
         } else if (itemType === 'AgentMessage') {
           const text = extractTextContent(item.content ?? item.text ?? item.message).trim()
-          if (text) preferredAssistants.push({ index, text })
+          if (text) candidates.push({ index, role: 'assistant', content: text, source: 'preferred' })
         }
         continue
       }
       if (pType === 'user_message') {
-        const text = cleanUserText(extractTextContent(payload.message ?? payload.content ?? payload.text))
-        if (text) fallbackUsers.push({ index, text })
+        const text = cleanCodexUserText(extractTextContent(payload.message ?? payload.content ?? payload.text))
+        if (text) candidates.push({ index, role: 'user', content: text, source: 'fallback' })
         continue
       }
       if (pType === 'agent_message') {
         const text = extractTextContent(payload.message ?? payload.content ?? payload.text).trim()
-        if (text) fallbackAssistants.push({ index, text })
+        if (text) candidates.push({ index, role: 'assistant', content: text, source: 'fallback' })
         continue
       }
     }
@@ -143,21 +150,47 @@ export function parseCodexRollout(content: string): ParsedCodexRollout {
     if (type === 'response_item' && payload) {
       const role = typeof payload.role === 'string' ? payload.role : ''
       if (role === 'user') {
-        const text = cleanUserText(extractTextContent(payload.content ?? payload.text))
-        if (text) fallbackUsers.push({ index, text })
+        const text = cleanCodexUserText(extractTextContent(payload.content ?? payload.text))
+        if (text) candidates.push({ index, role: 'user', content: text, source: 'fallback' })
       } else if (role === 'assistant') {
         const text = extractTextContent(payload.content ?? payload.text).trim()
-        if (text) fallbackAssistants.push({ index, text })
+        if (text) candidates.push({ index, role: 'assistant', content: text, source: 'fallback' })
       }
     }
   }
 
-  const userMessages = preferredUsers.length > 0 ? preferredUsers : fallbackUsers
-  const assistantMessages = preferredAssistants.length > 0 ? preferredAssistants : fallbackAssistants
-  const messages: CodexMessage[] = [
-    ...userMessages.map((m) => ({ index: m.index, role: 'user' as const, content: m.text })),
-    ...assistantMessages.map((m) => ({ index: m.index, role: 'assistant' as const, content: m.text })),
-  ].sort((a, b) => a.index - b.index)
+  const reconciled: typeof candidates = []
+  for (const candidate of candidates) {
+    const last = reconciled[reconciled.length - 1]
+    if (candidate.source === 'preferred') {
+      if (last && last.role === candidate.role && last.source === 'fallback') {
+        reconciled.pop()
+      }
+      while (
+        reconciled.length > 0 &&
+        reconciled[reconciled.length - 1].role === candidate.role &&
+        reconciled[reconciled.length - 1].source === 'fallback' &&
+        reconciled[reconciled.length - 1].content === candidate.content
+      ) {
+        reconciled.pop()
+      }
+      reconciled.push(candidate)
+    } else {
+      if (last && last.role === candidate.role && last.source === 'preferred' && last.content === candidate.content) {
+        continue
+      }
+      reconciled.push(candidate)
+    }
+  }
+
+  const messages: CodexMessage[] = reconciled.map((m) => ({
+    index: m.index,
+    role: m.role,
+    content: m.content,
+  }))
+  const userMessages = messages
+    .filter((m) => m.role === 'user')
+    .map((m) => ({ index: m.index, text: m.content }))
 
   return {
     originator,
@@ -166,6 +199,7 @@ export function parseCodexRollout(content: string): ParsedCodexRollout {
     isInteractive: !isCodexExecOriginator(originator),
     userMessages,
     messages,
+    completeContent,
   }
 }
 

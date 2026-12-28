@@ -196,17 +196,91 @@ function mergeCodexHooksJson(existing, incoming) {
   return { ...base, hooks: nextHooks }
 }
 
-function findSectionRange(lines, headerPattern) {
-  const start = lines.findIndex((line) => headerPattern.test(line.trim()))
-  if (start === -1) return null
-  let end = lines.length
-  for (let i = start + 1; i < lines.length; i += 1) {
-    if (/^\s*\[/.test(lines[i])) {
-      end = i
-      break
+const TABLE_HEADER_RE = /^\s*\[\[?[^\]\r\n]+\]\]?\s*(?:#.*)?$/
+const FEATURES_HEADER_RE = /^\s*\[\s*features\s*\]\s*(?:#.*)?$/
+const TLMEMORY_MCP_SECTION_RE = /^\s*\[\s*mcp_servers\.tlmemory(?:\.[^\]]+)?\s*\]\s*(?:#.*)?$/
+
+function advanceTomlScanState(line, state) {
+  let i = 0
+  while (i < line.length) {
+    const ch = line[i]
+    const triple = line.slice(i, i + 3)
+    if (state.stringMode === '"""') {
+      if (ch === '\\') {
+        i += 2
+        continue
+      }
+      if (triple === '"""') {
+        state.stringMode = null
+        i += 3
+        continue
+      }
+      i += 1
+      continue
     }
+    if (state.stringMode === "'''") {
+      if (triple === "'''") {
+        state.stringMode = null
+        i += 3
+        continue
+      }
+      i += 1
+      continue
+    }
+    if (state.stringMode === '"') {
+      if (ch === '\\') {
+        i += 2
+        continue
+      }
+      if (ch === '"') state.stringMode = null
+      i += 1
+      continue
+    }
+    if (state.stringMode === "'") {
+      if (ch === "'") state.stringMode = null
+      i += 1
+      continue
+    }
+    if (ch === '#') break
+    if (triple === '"""') {
+      state.stringMode = '"""'
+      i += 3
+      continue
+    }
+    if (triple === "'''") {
+      state.stringMode = "'''"
+      i += 3
+      continue
+    }
+    if (ch === '"') {
+      state.stringMode = '"'
+      i += 1
+      continue
+    }
+    if (ch === "'") {
+      state.stringMode = "'"
+      i += 1
+      continue
+    }
+    if (ch === '[') state.bracketDepth += 1
+    else if (ch === ']' && state.bracketDepth > 0) state.bracketDepth -= 1
+    i += 1
   }
-  return { start, end }
+}
+
+function parseTomlSections(lines) {
+  const sections = []
+  const state = { bracketDepth: 0, stringMode: null }
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]
+    if (state.bracketDepth === 0 && state.stringMode === null && TABLE_HEADER_RE.test(line)) {
+      if (sections.length > 0) sections[sections.length - 1].end = i
+      sections.push({ header: line, start: i, end: lines.length })
+      continue
+    }
+    advanceTomlScanState(line, state)
+  }
+  return sections
 }
 
 function mergeCodexConfigToml(existingToml, mcpEntryPath) {
@@ -216,20 +290,22 @@ function mergeCodexConfigToml(existingToml, mcpEntryPath) {
     lines.pop()
   }
 
-  const featuresRange = findSectionRange(lines, /^\[features\]$/)
-  if (featuresRange) {
+  const featuresSection = parseTomlSections(lines).find((s) => FEATURES_HEADER_RE.test(s.header))
+  if (featuresSection) {
     let hooksLineIdx = -1
-    for (let i = featuresRange.start + 1; i < featuresRange.end; i += 1) {
-      if (/^\s*hooks\s*=/.test(lines[i])) {
+    const state = { bracketDepth: 0, stringMode: null }
+    for (let i = featuresSection.start + 1; i < featuresSection.end; i += 1) {
+      if (state.bracketDepth === 0 && state.stringMode === null && /^\s*hooks\s*=/.test(lines[i])) {
         hooksLineIdx = i
         break
       }
+      advanceTomlScanState(lines[i], state)
     }
     if (hooksLineIdx !== -1) {
       lines[hooksLineIdx] = 'hooks = true'
     } else {
-      let insertAt = featuresRange.end
-      while (insertAt > featuresRange.start + 1 && lines[insertAt - 1].trim() === '') {
+      let insertAt = featuresSection.end
+      while (insertAt > featuresSection.start + 1 && lines[insertAt - 1].trim() === '') {
         insertAt -= 1
       }
       lines.splice(insertAt, 0, 'hooks = true')
@@ -245,11 +321,33 @@ function mergeCodexConfigToml(existingToml, mcpEntryPath) {
     `args = ["${escapeTomlString(path.resolve(mcpEntryPath))}"]`,
     'env = { TLMEMORY_HARNESS = "codex" }',
   ]
-  const mcpRange = findSectionRange(lines, /^\[mcp_servers\.tlmemory\]$/)
-  if (mcpRange) {
-    const trailingBlank = mcpRange.end < lines.length && lines[mcpRange.end - 1].trim() === ''
-    const replacement = trailingBlank ? [...mcpLines, ''] : mcpLines
-    lines = [...lines.slice(0, mcpRange.start), ...replacement, ...lines.slice(mcpRange.end)]
+  const mcpSections = parseTomlSections(lines).filter((s) => TLMEMORY_MCP_SECTION_RE.test(s.header))
+  if (mcpSections.length > 0) {
+    const first = mcpSections[0]
+    const trailingBlank = first.end < lines.length && lines[first.end - 1].trim() === ''
+    const nextLines = []
+    let cursor = 0
+    for (let idx = 0; idx < mcpSections.length; idx += 1) {
+      const sec = mcpSections[idx]
+      nextLines.push(...lines.slice(cursor, sec.start))
+      if (idx === 0) {
+        nextLines.push(...(trailingBlank ? [...mcpLines, ''] : mcpLines))
+      }
+      cursor = sec.end
+    }
+    if (
+      cursor < lines.length &&
+      lines[cursor].trim() !== '' &&
+      nextLines.length > 0 &&
+      nextLines[nextLines.length - 1].trim() !== ''
+    ) {
+      nextLines.push('')
+    }
+    nextLines.push(...lines.slice(cursor))
+    while (nextLines.length > 0 && nextLines[nextLines.length - 1] === '') {
+      nextLines.pop()
+    }
+    lines = nextLines
   } else {
     if (lines.length > 0 && lines[lines.length - 1].trim() !== '') lines.push('')
     lines.push(...mcpLines)

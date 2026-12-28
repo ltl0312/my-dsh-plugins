@@ -11,6 +11,7 @@ import { redactSecrets } from '../../core/lifecycle/redact.js'
 import { RetainCursorStore } from '../../core/lifecycle/retain-cursor.js'
 import { DaemonClient, ensureDaemon, type EnsureDaemonOptions } from '../../daemon/client.js'
 import {
+  completeJsonlPrefix,
   extractAntigravityMessages,
   extractWorkspaceCwd,
   hooksDisabled,
@@ -95,6 +96,8 @@ export async function runStopWorker(payloadPath: string, deps: StopWorkerDeps = 
 
     const rawTranscript = readTranscriptFileSafe(transcriptPath)
     if (!rawTranscript) return
+    const completeContent = completeJsonlPrefix(rawTranscript)
+    if (!completeContent) return
 
     const conversationId =
       typeof payload.conversationId === 'string' && payload.conversationId.trim()
@@ -102,9 +105,9 @@ export async function runStopWorker(payloadPath: string, deps: StopWorkerDeps = 
         : path.basename(transcriptPath)
     const cursorStore = new RetainCursorStore(path.join(homeDir, RETAIN_CURSOR_FILE))
     const key = `antigravity:retain:${conversationId}`
-    const diff = cursorStore.inspect(key, rawTranscript)
+    const diff = cursorStore.inspect(key, completeContent)
     const fromIndex = diff.mode === 'append' ? diff.appendFromIndex : 0
-    const { messages, nextIndex } = extractAntigravityMessages(rawTranscript, fromIndex)
+    const { messages, nextIndex } = extractAntigravityMessages(completeContent, fromIndex)
     if (messages.length === 0) return
 
     cursorStore.claimDirty(key, [transcriptPath], { mode: diff.mode })
@@ -143,7 +146,7 @@ export async function runStopWorker(payloadPath: string, deps: StopWorkerDeps = 
     if (!res) return
 
     cursorStore.commit(key, {
-      content: rawTranscript,
+      content: completeContent,
       itemCount: nextIndex,
       paths: [transcriptPath],
       mode: diff.mode,

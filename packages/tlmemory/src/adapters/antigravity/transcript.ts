@@ -68,6 +68,35 @@ export function parseJsonlLines(content: string): ParsedJsonlLine[] {
   return out
 }
 
+/**
+ * Returns the exact byte-stable prefix of `content` up to and including the last valid JSON object line,
+ * excluding any torn/incomplete trailing line(s) while preserving original line endings before it.
+ */
+export function completeJsonlPrefix(content: string): string {
+  const cleaned = stripBom(String(content ?? ''))
+  if (!cleaned) return ''
+  const parts = cleaned.split(/(\r?\n)/)
+  let lastValidEnd = -1
+  let offset = 0
+  for (let i = 0; i < parts.length; i += 2) {
+    const line = parts[i]
+    const trimmed = line.trim()
+    offset += line.length
+    if (trimmed) {
+      try {
+        const parsed: unknown = JSON.parse(trimmed)
+        if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          lastValidEnd = offset
+        }
+      } catch {
+        // Ignore torn/corrupt lines; only advance end offset on valid JSON objects.
+      }
+    }
+    if (i + 1 < parts.length) offset += parts[i + 1].length
+  }
+  return lastValidEnd === -1 ? '' : cleaned.slice(0, lastValidEnd)
+}
+
 /** Extracts text from a string, `{ text }` object, or content-block array. */
 export function extractTextContent(value: unknown): string {
   if (typeof value === 'string') return value

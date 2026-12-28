@@ -17,11 +17,10 @@ import {
 } from '../antigravity/transcript.js'
 import type { CodexHookDeps } from './session-start.js'
 import {
+  cleanCodexUserText,
   formatCodexOutput,
   isCodexExecOriginator,
-  isCodexIgnoredNoise,
   parseCodexRollout,
-  stripCodexInjectedTags,
   type CodexHookOutput,
 } from './transcript.js'
 
@@ -48,7 +47,7 @@ export async function handlePrompt(
         : typeof payload.sessionId === 'string'
           ? payload.sessionId.trim()
           : ''
-    let query = typeof payload.prompt === 'string' ? stripCodexInjectedTags(payload.prompt) : ''
+    let query = typeof payload.prompt === 'string' ? cleanCodexUserText(payload.prompt) : ''
 
     if (transcriptPath) {
       const raw = readTranscriptFileSafe(transcriptPath)
@@ -63,7 +62,7 @@ export async function handlePrompt(
       }
     }
 
-    if (!query || isCodexIgnoredNoise(query)) return {}
+    if (!query) return {}
 
     const homeDir = defaultHomeDir(deps.homeDir)
     const bank = resolveSafeBank(cwd, HARNESS, homeDir)
