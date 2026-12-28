@@ -52,10 +52,16 @@ function buildTermMatcher(term: string): RegExp {
   return isAsciiWord ? new RegExp(`\\b${escaped}\\b`, 'i') : new RegExp(escaped, 'i')
 }
 
-function makeExcerpt(text: string, index: number, length: number): string {
-  const start = Math.max(0, index - 24)
-  const end = Math.min(text.length, index + length + 24)
-  return redactSecrets(text.slice(start, end).replace(/\s+/g, ' ').trim()).text
+function makeExcerpt(redactedText: string, index: number, length: number): string {
+  let start = Math.max(0, index - 24)
+  let end = Math.min(redactedText.length, index + length + 24)
+  for (const token of redactedText.matchAll(/\[REDACTED:[A-Z_]+\]/g)) {
+    const tStart = token.index ?? 0
+    const tEnd = tStart + token[0].length
+    if (start > tStart && start < tEnd) start = tStart
+    if (end > tStart && end < tEnd) end = tEnd
+  }
+  return redactedText.slice(start, end).replace(/\s+/g, ' ').trim()
 }
 
 /**
@@ -106,16 +112,21 @@ export function auditPersonaLeaks(
     for (const field of AUDIT_FIELDS) {
       const value = node[field]
       if (typeof value !== 'string' || value.trim() === '') continue
+      const redactedValue = redactSecrets(value).text
       for (const entry of normalizedTerms) {
         const match = entry.matcher.exec(value)
         if (!match) continue
+        const redactedMatch = entry.matcher.exec(redactedValue)
+        const excerpt = redactedMatch
+          ? makeExcerpt(redactedValue, redactedMatch.index, redactedMatch[0].length)
+          : '[REDACTED]'
         findings.push({
           nodeId: String(node.id),
           scope,
           family,
           term: entry.term,
           field,
-          excerpt: makeExcerpt(value, match.index, match[0].length),
+          excerpt,
         })
       }
     }

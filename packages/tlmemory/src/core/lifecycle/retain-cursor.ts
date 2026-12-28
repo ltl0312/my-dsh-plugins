@@ -97,7 +97,7 @@ export function prefixHash(content: string): string {
 
 export class RetainCursorStore {
   private readonly filePath: string
-  private readonly cursors = new Map<string, RetainCursorEntry>()
+  private cursors = new Map<string, RetainCursorEntry>()
   private readOnly = false
 
   constructor(filePath: string) {
@@ -151,9 +151,17 @@ export class RetainCursorStore {
     }
   }
 
-  private persist(): void {
-    const cursors: Record<string, RetainCursorEntry> = {}
+  private cloneCursors(): Map<string, RetainCursorEntry> {
+    const next = new Map<string, RetainCursorEntry>()
     for (const [key, entry] of this.cursors.entries()) {
+      next.set(key, { ...entry, paths: entry.paths.slice() })
+    }
+    return next
+  }
+
+  private persistMap(nextCursors: Map<string, RetainCursorEntry>): void {
+    const cursors: Record<string, RetainCursorEntry> = {}
+    for (const [key, entry] of nextCursors.entries()) {
       cursors[key] = entry
     }
     atomicWriteJson(this.filePath, { version: 1, cursors })
@@ -231,8 +239,10 @@ export class RetainCursorStore {
       committedAt: prev?.committedAt ?? null,
       mode: opts.mode ?? prev?.mode ?? null,
     }
-    this.cursors.set(cleanKey, entry)
-    this.persist()
+    const next = this.cloneCursors()
+    next.set(cleanKey, entry)
+    this.persistMap(next)
+    this.cursors = next
     return { ...entry, paths: entry.paths.slice() }
   }
 
@@ -265,8 +275,10 @@ export class RetainCursorStore {
       committedAt: update.now ?? Date.now(),
       mode: update.mode ?? prev?.mode ?? null,
     }
-    this.cursors.set(cleanKey, entry)
-    this.persist()
+    const next = this.cloneCursors()
+    next.set(cleanKey, entry)
+    this.persistMap(next)
+    this.cursors = next
     return { ...entry, paths: entry.paths.slice() }
   }
 
@@ -283,8 +295,11 @@ export class RetainCursorStore {
 
   public delete(key: string): boolean {
     if (this.readOnly) return false
-    const removed = this.cursors.delete(String(key ?? '').trim())
-    if (removed) this.persist()
-    return removed
+    const next = this.cloneCursors()
+    const removed = next.delete(String(key ?? '').trim())
+    if (!removed) return false
+    this.persistMap(next)
+    this.cursors = next
+    return true
   }
 }

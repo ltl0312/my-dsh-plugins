@@ -112,6 +112,34 @@ describe('redactSecrets', () => {
     expect(clean.text).toBe(normalCode)
     expect(Object.keys(clean.counts)).toHaveLength(0)
   })
+
+  it('masks JSON-quoted credential keys and quoted secrets containing spaces', () => {
+    const jsonPayload =
+      '{"api_key": "1234567890", "access_token": "tok_12345678", "password": "secret", "Authorization": "Bearer bearer_token_12345", "Cookie": "sid=xyz987; path=/"}'
+    const jsonRes = redactSecrets(jsonPayload)
+    expect(jsonRes.text).toContain('"api_key": "[REDACTED:API_KEY]"')
+    expect(jsonRes.text).toContain('"access_token": "[REDACTED:AUTH_TOKEN]"')
+    expect(jsonRes.text).toContain('"password": "[REDACTED:CREDENTIAL]"')
+    expect(jsonRes.text).toContain('"Authorization": "Bearer [REDACTED:BEARER]"')
+    expect(jsonRes.text).toContain('"Cookie": "[REDACTED:COOKIE]"')
+    expect(jsonRes.text).not.toContain('1234567890')
+    expect(jsonRes.text).not.toContain('tok_12345678')
+    expect(jsonRes.text).not.toContain('"secret"')
+    expect(jsonRes.text).not.toContain('bearer_token_12345')
+    expect(jsonRes.text).not.toContain('xyz987')
+
+    const spaced = [
+      'password="my secret phrase"',
+      "api_key='spaced key value'",
+      'access_token="space token value"',
+    ].join('\n')
+    const spacedRes = redactSecrets(spaced)
+    expect(spacedRes.text).toBe(
+      ['password="[REDACTED:CREDENTIAL]"', "api_key='[REDACTED:API_KEY]'", 'access_token="[REDACTED:AUTH_TOKEN]"'].join(
+        '\n',
+      ),
+    )
+  })
 })
 
 describe('persona-leak hygiene', () => {
@@ -130,6 +158,25 @@ describe('persona-leak hygiene', () => {
     const findings = auditPersonaLeaks(nodes, ['Firefly', '流萤'])
     expect(JSON.stringify(nodes)).toBe(snapshot)
     expect(findings.map((f) => `${f.nodeId}:${f.term}`)).toEqual(['1:Firefly', '2:流萤'])
+  })
+
+  it('redacts full field text before slicing excerpt so boundary-straddling secrets never leak', () => {
+    const boundarySecret = 'sk-proj-BOUNDARY1234567890SECRET987654'
+    const leakNodes = [
+      {
+        id: '99',
+        scope: 'work',
+        family: 'work',
+        name: 'boundary',
+        content: `${boundarySecret} alpha beta Firefly tail`,
+      },
+    ]
+    const findings = auditPersonaLeaks(leakNodes, ['Firefly'])
+    expect(findings).toHaveLength(1)
+    expect(findings[0]!.excerpt).toContain('[REDACTED:API_KEY]')
+    expect(findings[0]!.excerpt).not.toContain('SECRET987654')
+    expect(findings[0]!.excerpt).not.toContain('BOUNDARY')
+    expect(findings[0]!.excerpt).not.toContain('sk-proj-')
   })
 })
 
@@ -342,6 +389,71 @@ describe('RecallStateStore', () => {
     now += 90 * 24 * 60 * 60 * 1000 + 1
     expect(reopened.isSent('cap-204', 'm-204')).toBe(false)
     expect(reopened.getSession('cap-204')).toBeNull()
+  })
+
+  it('does not create or refresh sessions when ack() has empty targets', () => {
+    const dir = makeTempDir()
+    const statePath = path.join(dir, 'recall-empty-ack.json')
+    let now = 1_000
+    const store = new RecallStateStore(statePath, { ttlMs: 5_000, now: () => now })
+
+    expect(store.ack('never-seen')).toBe(false)
+    expect(store.ack('never-seen', [])).toBe(false)
+    expect(store.getSession('never-seen')).toBeNull()
+    expect(fs.existsSync(statePath)).toBe(false)
+
+    expect(store.registerPending('exp-sess', ['n1'])).toBe(true)
+    now = 10_000
+    expect(store.ack('exp-sess')).toBe(false)
+    expect(store.getSession('exp-sess')).toBeNull()
+    const raw = JSON.parse(fs.readFileSync(statePath, 'utf8')) as { sessions: Record<string, { updatedAt: number }> }
+    expect(raw.sessions['exp-sess']?.updatedAt).toBe(1_000)
+  })
+})
+
+describe('sidecar persist-before-mutate atomicity', () => {
+  it('leaves in-memory state unchanged when persist fails on OccupancyStore, RetainCursorStore, and RecallStateStore', () => {
+    const dir = makeTempDir()
+    let now = 1_000
+
+    const occPath = path.join(dir, 'occ.json')
+    const occ = new OccupancyStore(occPath, { defaultTtlMs: 1_000, now: () => now })
+    expect(occ.acquire('agent-1', { pid: 100 })).toBe(true)
+    const occBefore = occ.listActive()
+    fs.unlinkSync(occPath)
+    fs.mkdirSync(occPath)
+    now = 1_500
+    expect(() => occ.acquire('agent-2', { pid: 200 })).toThrow()
+    expect(() => occ.heartbeat('agent-1')).toThrow()
+    expect(() => occ.release('agent-1')).toThrow()
+    expect(occ.listActive()).toEqual(occBefore)
+
+    const curPath = path.join(dir, 'cur.json')
+    const cur = new RetainCursorStore(curPath)
+    cur.commit('k1', { content: 'abc', itemCount: 1, paths: ['a.md'], now: 1_000 })
+    const curBefore = cur.get('k1')
+    fs.unlinkSync(curPath)
+    fs.mkdirSync(curPath)
+    expect(() => cur.claimDirty('k1', ['b.md'])).toThrow()
+    expect(() => cur.commit('k2', { content: 'xyz', itemCount: 1, paths: ['c.md'] })).toThrow()
+    expect(() => cur.delete('k1')).toThrow()
+    expect(cur.get('k1')).toEqual(curBefore)
+    expect(cur.get('k2')).toBeNull()
+    expect(cur.findOrphans()).toEqual([])
+
+    const recPath = path.join(dir, 'rec.json')
+    const rec = new RecallStateStore(recPath, { now: () => now })
+    rec.registerPending('s1', ['p1'], 1_000)
+    const recBefore = rec.getSession('s1')
+    fs.unlinkSync(recPath)
+    fs.mkdirSync(recPath)
+    expect(() => rec.ack('s1', ['p1'], 2_000)).toThrow()
+    expect(() => rec.registerPending('s1', ['p2'], 2_000)).toThrow()
+    expect(() => rec.resetForCompact('s1', 2_000)).toThrow()
+    expect(() => rec.recordUsage('s1', ['p1'], 2_000)).toThrow()
+    expect(() => rec.recordSessionRecalled('s1', ['p1'], 2_000)).toThrow()
+    expect(rec.isSent('s1', 'p1')).toBe(false)
+    expect(rec.getSession('s1')).toEqual(recBefore)
   })
 })
 

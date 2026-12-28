@@ -120,7 +120,7 @@ export class RecallStateStore {
   private readonly maxIdsPerSession: number
   private readonly ttlMs: number
   private readonly now: () => number
-  private readonly sessions = new Map<string, SessionRecallState>()
+  private sessions = new Map<string, SessionRecallState>()
   private readOnly = false
 
   constructor(filePath: string, opts: RecallStateStoreOptions = {}) {
@@ -183,35 +183,47 @@ export class RecallStateStore {
     }
   }
 
-  private pruneSessions(nowMs: number): void {
-    for (const [sessionId, state] of this.sessions.entries()) {
+  private cloneSessions(): Map<string, SessionRecallState> {
+    const next = new Map<string, SessionRecallState>()
+    for (const [id, state] of this.sessions.entries()) {
+      next.set(id, cloneSession(state))
+    }
+    return next
+  }
+
+  private pruneSessionsInMap(sessions: Map<string, SessionRecallState>, nowMs: number): void {
+    for (const [sessionId, state] of sessions.entries()) {
       if (nowMs - state.updatedAt > this.ttlMs) {
-        this.sessions.delete(sessionId)
+        sessions.delete(sessionId)
       }
     }
-    if (this.sessions.size <= this.maxSessions) return
-    const ordered = Array.from(this.sessions.entries()).sort((a, b) => a[1].updatedAt - b[1].updatedAt)
+    if (sessions.size <= this.maxSessions) return
+    const ordered = Array.from(sessions.entries()).sort((a, b) => a[1].updatedAt - b[1].updatedAt)
     const dropCount = ordered.length - this.maxSessions
     for (let i = 0; i < dropCount; i += 1) {
-      this.sessions.delete(ordered[i]![0])
+      sessions.delete(ordered[i]![0])
     }
   }
 
-  private getOrCreate(sessionId: string, nowMs: number): SessionRecallState {
-    const existing = this.sessions.get(sessionId)
+  private getOrCreateInMap(
+    sessions: Map<string, SessionRecallState>,
+    sessionId: string,
+    nowMs: number,
+  ): SessionRecallState {
+    const existing = sessions.get(sessionId)
     if (existing) {
       existing.updatedAt = nowMs
       return existing
     }
     const created = emptySession(nowMs)
-    this.sessions.set(sessionId, created)
+    sessions.set(sessionId, created)
     return created
   }
 
-  private persist(nowMs: number): void {
-    this.pruneSessions(nowMs)
+  private persistMap(nextSessions: Map<string, SessionRecallState>, nowMs: number): void {
+    this.pruneSessionsInMap(nextSessions, nowMs)
     const sessions: Record<string, SessionRecallState> = {}
-    for (const [id, state] of this.sessions.entries()) {
+    for (const [id, state] of nextSessions.entries()) {
       sessions[id] = state
     }
     atomicWriteJson(this.filePath, { version: 1, sessions })
@@ -229,14 +241,16 @@ export class RecallStateStore {
     const ids = uniqueStringIds(nodeIds)
     if (ids.length === 0) return false
 
-    const session = this.getOrCreate(key, nowMs)
+    const next = this.cloneSessions()
+    const session = this.getOrCreateInMap(next, key, nowMs)
     for (const id of ids) {
       if (session.sent[id] === undefined) {
         session.pending[id] = nowMs
       }
     }
     session.pending = trimNumericMap(session.pending, this.maxIdsPerSession)
-    this.persist(nowMs)
+    this.persistMap(next, nowMs)
+    this.sessions = next
     return true
   }
 
@@ -246,16 +260,20 @@ export class RecallStateStore {
     const key = String(sessionId ?? '').trim()
     if (!key || UNSAFE_KEYS.has(key)) return false
 
-    const session = this.getOrCreate(key, nowMs)
-    const targets = nodeIds ? uniqueStringIds(nodeIds) : Object.keys(session.pending)
+    const existing = this.sessions.get(key)
+    const liveExisting = existing && nowMs - existing.updatedAt <= this.ttlMs ? existing : undefined
+    const targets = nodeIds ? uniqueStringIds(nodeIds) : Object.keys(liveExisting?.pending ?? {})
     if (targets.length === 0) return false
 
+    const next = this.cloneSessions()
+    const session = this.getOrCreateInMap(next, key, nowMs)
     for (const id of targets) {
       delete session.pending[id]
       session.sent[id] = nowMs
     }
     session.sent = trimNumericMap(session.sent, this.maxIdsPerSession)
-    this.persist(nowMs)
+    this.persistMap(next, nowMs)
+    this.sessions = next
     return true
   }
 
@@ -274,14 +292,16 @@ export class RecallStateStore {
     if (this.readOnly) return false
     const key = String(sessionId ?? '').trim()
     if (!key || UNSAFE_KEYS.has(key)) return false
-    const session = this.sessions.get(key)
-    if (!session) return false
+    if (!this.sessions.has(key)) return false
 
+    const next = this.cloneSessions()
+    const session = next.get(key)!
     session.pending = {}
     session.sent = {}
     session.lastCompactAt = nowMs
     session.updatedAt = nowMs
-    this.persist(nowMs)
+    this.persistMap(next, nowMs)
+    this.sessions = next
     return true
   }
 
@@ -292,12 +312,14 @@ export class RecallStateStore {
     const ids = uniqueStringIds(nodeIds)
     if (ids.length === 0) return false
 
-    const session = this.getOrCreate(key, nowMs)
+    const next = this.cloneSessions()
+    const session = this.getOrCreateInMap(next, key, nowMs)
     for (const id of ids) {
       session.usage[id] = (session.usage[id] ?? 0) + 1
     }
     session.usage = trimNumericMap(session.usage, this.maxIdsPerSession)
-    this.persist(nowMs)
+    this.persistMap(next, nowMs)
+    this.sessions = next
     return true
   }
 
@@ -310,7 +332,8 @@ export class RecallStateStore {
     const key = String(sessionId ?? '').trim()
     if (!key || UNSAFE_KEYS.has(key)) return false
 
-    const session = this.getOrCreate(key, nowMs)
+    const next = this.cloneSessions()
+    const session = this.getOrCreateInMap(next, key, nowMs)
     session.recalledCount += 1
     session.lastRecalledAt = nowMs
     const incoming = uniqueStringIds(nodeIds)
@@ -318,7 +341,8 @@ export class RecallStateStore {
       const merged = uniqueStringIds([...session.historyRecalledIds, ...incoming])
       session.historyRecalledIds = merged.slice(-this.maxIdsPerSession)
     }
-    this.persist(nowMs)
+    this.persistMap(next, nowMs)
+    this.sessions = next
     return true
   }
 

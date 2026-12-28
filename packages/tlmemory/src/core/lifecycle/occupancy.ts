@@ -54,7 +54,7 @@ export class OccupancyStore {
   private readonly filePath: string
   private readonly defaultTtlMs: number
   private readonly now: () => number
-  private readonly leases = new Map<string, OccupancyEntry>()
+  private leases = new Map<string, OccupancyEntry>()
   private readOnly = false
 
   constructor(filePath: string, opts: OccupancyStoreOptions = {}) {
@@ -110,19 +110,27 @@ export class OccupancyStore {
     }
   }
 
-  private persist(): void {
-    const leases: Record<string, OccupancyEntry> = {}
+  private cloneLeases(): Map<string, OccupancyEntry> {
+    const next = new Map<string, OccupancyEntry>()
     for (const [id, entry] of this.leases.entries()) {
+      next.set(id, { ...entry })
+    }
+    return next
+  }
+
+  private persistMap(nextLeases: Map<string, OccupancyEntry>): void {
+    const leases: Record<string, OccupancyEntry> = {}
+    for (const [id, entry] of nextLeases.entries()) {
       leases[id] = entry
     }
     atomicWriteJson(this.filePath, { version: 1, leases })
   }
 
-  private evictExpiredInMemory(nowMs: number): number {
+  private evictExpiredInMap(map: Map<string, OccupancyEntry>, nowMs: number): number {
     let removed = 0
-    for (const [id, entry] of this.leases.entries()) {
+    for (const [id, entry] of map.entries()) {
       if (nowMs - entry.updatedAt >= entry.ttlMs) {
-        this.leases.delete(id)
+        map.delete(id)
         removed += 1
       }
     }
@@ -142,8 +150,9 @@ export class OccupancyStore {
     if (!key || UNSAFE_KEYS.has(key)) return false
 
     const nowMs = this.now()
-    this.evictExpiredInMemory(nowMs)
-    const prev = this.leases.get(key)
+    const next = this.cloneLeases()
+    this.evictExpiredInMap(next, nowMs)
+    const prev = next.get(key)
     const entry: OccupancyEntry = {
       id: key,
       pid: typeof meta.pid === 'number' && Number.isInteger(meta.pid) ? meta.pid : process.pid,
@@ -153,8 +162,9 @@ export class OccupancyStore {
       updatedAt: nowMs,
       ttlMs: typeof meta.ttlMs === 'number' && meta.ttlMs > 0 ? meta.ttlMs : this.defaultTtlMs,
     }
-    this.leases.set(key, entry)
-    this.persist()
+    next.set(key, entry)
+    this.persistMap(next)
+    this.leases = next
     return true
   }
 
@@ -162,26 +172,34 @@ export class OccupancyStore {
     if (this.readOnly) return false
     const key = String(id ?? '').trim()
     const nowMs = this.now()
-    this.evictExpiredInMemory(nowMs)
-    const existing = this.leases.get(key)
+    const next = this.cloneLeases()
+    this.evictExpiredInMap(next, nowMs)
+    const existing = next.get(key)
     if (!existing) return false
     existing.updatedAt = nowMs
-    this.persist()
+    this.persistMap(next)
+    this.leases = next
     return true
   }
 
   public release(id: string): boolean {
     if (this.readOnly) return false
     const key = String(id ?? '').trim()
-    const removed = this.leases.delete(key)
-    if (removed) this.persist()
-    return removed
+    const next = this.cloneLeases()
+    const removed = next.delete(key)
+    if (!removed) return false
+    this.persistMap(next)
+    this.leases = next
+    return true
   }
 
   public pruneExpired(nowMs = this.now()): number {
     if (this.readOnly) return 0
-    const removed = this.evictExpiredInMemory(nowMs)
-    if (removed > 0) this.persist()
+    const next = this.cloneLeases()
+    const removed = this.evictExpiredInMap(next, nowMs)
+    if (removed === 0) return 0
+    this.persistMap(next)
+    this.leases = next
     return removed
   }
 
