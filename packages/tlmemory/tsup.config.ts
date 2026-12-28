@@ -34,4 +34,26 @@ export default defineConfig([
       js: '#!/usr/bin/env node',
     },
   },
+  {
+    entry: {
+      'hooks/antigravity-session-start': 'src/adapters/antigravity/session-start.ts',
+      'hooks/antigravity-pre-invocation': 'src/adapters/antigravity/pre-invocation.ts',
+      'hooks/antigravity-stop': 'src/adapters/antigravity/stop.ts',
+      'hooks/codex-session-start': 'src/adapters/codex/session-start.ts',
+      'hooks/codex-prompt': 'src/adapters/codex/prompt.ts',
+      'hooks/codex-stop': 'src/adapters/codex/stop.ts',
+      'hooks/codex-post-tool-use': 'src/adapters/codex/post-tool-use.ts',
+    },
+    format: ['esm'],
+    dts: false,
+    clean: false,
+    splitting: false,
+    sourcemap: true,
+    target: 'node22',
+    removeNodeProtocol: false,
+    external: ['ws'],
+    banner: {
+      js: '#!/usr/bin/env node',
+    },
+  },
 ])
