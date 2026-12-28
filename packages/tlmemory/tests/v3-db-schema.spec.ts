@@ -323,12 +323,17 @@ describe('v3 schema migration & MemoryDB core CRUD', () => {
   it('sets WAL, busy_timeout=5000, foreign_keys=ON, and synchronous=NORMAL', () => {
     const dbPath = makeDbPath('pragmas.db')
     const db = track(new MemoryDB(dbPath))
-    // Verify via a direct pragma inspection on the same file after WAL is set
-    const inspect = openDatabase(dbPath)
-    const journal = (inspect.pragma('journal_mode') as Array<{ journal_mode: string }>)[0]?.journal_mode
+    const raw = (db as unknown as { db: ReturnType<typeof openDatabase> }).db
+
+    const journal = (raw.pragma('journal_mode') as Array<{ journal_mode: string }>)[0]?.journal_mode
+    const busyTimeout = (raw.pragma('busy_timeout') as Array<{ timeout: number }>)[0]?.timeout
+    const foreignKeys = (raw.pragma('foreign_keys') as Array<{ foreign_keys: number }>)[0]?.foreign_keys
+    const synchronous = (raw.pragma('synchronous') as Array<{ synchronous: number }>)[0]?.synchronous
+
     expect(journal.toLowerCase()).toBe('wal')
-    inspect.close()
-    // Ensure db remains usable
+    expect(busyTimeout).toBe(5000)
+    expect(foreignKeys).toBe(1)
+    expect(synchronous).toBe(1)
     expect(db.getMeta('schema_version')).toBe('3')
   })
 
@@ -501,6 +506,169 @@ describe('v3 schema migration & MemoryDB core CRUD', () => {
     expect(db.restoreNode(standalone.id)).toBe(true)
     expect(db.getNode(standalone.id)!.status).toBe('confirmed')
     expect(db.search('zk82wr', { partitions: ['work', 'core'] })).toHaveLength(1)
+  })
+
+  it('softRetireNode rejects directories, already-historical rows, and cross-bank replacements', () => {
+    const db = track(new MemoryDB(':memory:'))
+    const leafA = db.upsertByExtKey({
+      extKey: 'guard:a',
+      bankId: 'repo:aaaa',
+      visibility: 'workspace',
+      family: 'work',
+      memType: 'work_fact',
+      sceneName: 'guards',
+      name: '节点A',
+      content: 'bank a content',
+    })
+    const leafB = db.upsertByExtKey({
+      extKey: 'guard:b',
+      bankId: 'repo:bbbb',
+      visibility: 'workspace',
+      family: 'work',
+      memType: 'work_fact',
+      sceneName: 'guards',
+      name: '节点B',
+      content: 'bank b content',
+    })
+    const dirNode = db.getAllNodes('repo:aaaa').find((n) => n.is_leaf === 0)!
+
+    // Directory guard
+    expect(() => db.softRetireNode(dirNode.id, 'cannot retire dir')).toThrow(/directory/i)
+
+    // Cross-bank replacement guard
+    expect(() => db.softRetireNode(leafA.id, 'cross bank', leafB.id)).toThrow(/bank/i)
+    expect(db.getNode(leafA.id)!.status).toBe('confirmed')
+    expect(db.listMergeRecords(10)).toHaveLength(0)
+
+    // Already-historical guard (must not overwrite tl_retired_at or duplicate merges rows)
+    const leafA2 = db.upsertByExtKey({
+      extKey: 'guard:a2',
+      bankId: 'repo:aaaa',
+      visibility: 'workspace',
+      family: 'work',
+      memType: 'work_fact',
+      sceneName: 'guards',
+      name: '节点A2',
+      content: 'bank a replacement',
+    })
+    expect(db.softRetireNode(leafA.id, 'first retire', leafA2.id)).toBe(true)
+    const retiredAt = db.getNode(leafA.id)!.metadata?.tl_retired_at
+    expect(db.softRetireNode(leafA.id, 'second retire', leafA2.id)).toBe(false)
+    expect(db.getNode(leafA.id)!.metadata?.tl_retired_at).toBe(retiredAt)
+    expect(db.getNode(leafA.id)!.metadata?.tl_retire_reason).toBe('first retire')
+    expect(db.listMergeRecords(10)).toHaveLength(1)
+  })
+
+  it('mergeOrphanScopes preserves all v3 columns, remaps merged_into, and refreshes content_hash on overwrite', () => {
+    const dbPath = makeDbPath('merge-orphan-v3.db')
+    const db = track(new MemoryDB(dbPath))
+    const raw = (db as unknown as { db: ReturnType<typeof openDatabase> }).db
+
+    // Unique leaf moved from orphan -> target (tests ext_key uniqueness + all v3 columns + merged_into remap)
+    const movedSummary = db.upsertByExtKey({
+      extKey: 'orphan:summary',
+      bankId: 'repo:orphan',
+      visibility: 'workspace',
+      family: 'work',
+      memType: 'project_rule',
+      factKind: 'world',
+      priority: 42,
+      sceneName: 'migration',
+      workspaceId: 'd:/code/orphan',
+      repoKey: 'repo:orphan',
+      applicability: 'always',
+      harness: 'codex',
+      branch: 'feat/x',
+      sessionId: 'sess-99',
+      validFrom: 1000,
+      validTo: 9000,
+      persistence: 'permanent',
+      metadata: { keep: 'yes', num: 7 },
+      name: '迁移汇总规则',
+      content: '孤儿作用域里的新规则',
+      tags: ['迁移规则锚点'],
+    })
+    const movedRetired = db.upsertByExtKey({
+      extKey: 'orphan:old',
+      bankId: 'repo:orphan',
+      visibility: 'workspace',
+      family: 'work',
+      memType: 'project_rule',
+      sceneName: 'migration',
+      name: '迁移旧规则',
+      content: '已经被替代的旧规则',
+    })
+    expect(db.softRetireNode(movedRetired.id, 'replaced', movedSummary.id)).toBe(true)
+
+    // Colliding leaf where orphan row is newer -> overwrites target content, tags, and content_hash
+    const targetColliding = db.upsertByExtKey({
+      extKey: 'target:collide',
+      bankId: 'repo:target',
+      visibility: 'workspace',
+      family: 'work',
+      memType: 'work_fact',
+      sceneName: 'overlap',
+      name: '冲突条目',
+      content: '目标旧内容',
+      tags: ['旧标签锚点'],
+    })
+    const orphanColliding = db.upsertByExtKey({
+      extKey: 'orphan:collide',
+      bankId: 'repo:orphan',
+      visibility: 'workspace',
+      family: 'work',
+      memType: 'work_fact',
+      sceneName: 'overlap',
+      name: '冲突条目',
+      content: '孤儿新内容',
+      tags: ['新标签锚点'],
+    })
+    raw.prepare('UPDATE nodes SET updated_at = 1000 WHERE id = ?').run(Number(targetColliding.id))
+    raw.prepare('UPDATE nodes SET updated_at = 5000, content_hash = ? WHERE id = ?').run(
+      'stale-hash',
+      Number(orphanColliding.id),
+    )
+
+    const results = db.mergeOrphanScopes({
+      keepScope: 'repo:target',
+      fallbackScope: 'repo:target',
+      isScopeAllowed: (s) => s === 'repo:target',
+    })
+    expect(results).toHaveLength(1)
+    expect(results[0].from).toBe('repo:orphan')
+    expect(results[0].to).toBe('repo:target')
+    expect(results[0].mergedLeaves).toBe(1)
+
+    const targetLeaves = db.getAllNodes('repo:target').filter((n) => n.is_leaf === 1)
+    const migratedSummary = targetLeaves.find((n) => n.ext_key === 'orphan:summary')!
+    expect(migratedSummary).toBeDefined()
+    expect(migratedSummary.visibility).toBe('workspace')
+    expect(migratedSummary.family).toBe('work')
+    expect(migratedSummary.mem_type).toBe('project_rule')
+    expect(migratedSummary.fact_kind).toBe('world')
+    expect(migratedSummary.priority).toBe(42)
+    expect(migratedSummary.scene_name).toBe('migration')
+    expect(migratedSummary.workspace_id).toBe('d:/code/orphan')
+    expect(migratedSummary.repo_key).toBe('repo:orphan')
+    expect(migratedSummary.applicability).toBe('always')
+    expect(migratedSummary.origin_harness).toBe('codex')
+    expect(migratedSummary.branch).toBe('feat/x')
+    expect(migratedSummary.origin_session).toBe('sess-99')
+    expect(migratedSummary.valid_from).toBe(1000)
+    expect(migratedSummary.valid_to).toBe(9000)
+    expect(migratedSummary.persistence).toBe('permanent')
+    expect(migratedSummary.metadata).toEqual({ keep: 'yes', num: 7 })
+    expect(migratedSummary.tags).toBe('迁移规则锚点')
+
+    const migratedRetired = targetLeaves.find((n) => n.ext_key === 'orphan:old')!
+    expect(migratedRetired.status).toBe('superseded')
+    expect(migratedRetired.merged_into).toBe(migratedSummary.id)
+
+    const overwritten = db.getNode(targetColliding.id)!
+    expect(overwritten.content).toBe('孤儿新内容')
+    expect(overwritten.content_hash).toBe(db.contentHashOf('孤儿新内容'))
+    expect(overwritten.tags).toBe('新标签锚点')
+    expect(db.getAllNodes('repo:orphan')).toHaveLength(0)
   })
 
   it('listNodesFiltered enforces visibility, family, partitions, charId, harness, bankId, status, and includeHistorical', () => {

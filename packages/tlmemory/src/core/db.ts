@@ -1009,13 +1009,26 @@ export class MemoryDB {
 
     return this.withTransaction(() => {
       const row = this.db
-        .prepare('SELECT id, tree_type, status, metadata_json FROM nodes WHERE id = ?')
-        .get(numericId) as { id: number; tree_type: string; status: string; metadata_json: string | null } | undefined
+        .prepare('SELECT id, tree_type, status, is_leaf, metadata_json FROM nodes WHERE id = ?')
+        .get(numericId) as
+        | { id: number; tree_type: string; status: string; is_leaf: number; metadata_json: string | null }
+        | undefined
       if (!row) return false
+      if (Number(row.is_leaf ?? 0) !== 1) {
+        throw new Error(`Cannot soft-retire directory node ${numericId}`)
+      }
+      if (HISTORICAL_STATUSES.has(row.status)) return false
 
       if (replacementNumeric !== null) {
-        const target = this.db.prepare('SELECT id FROM nodes WHERE id = ?').get(replacementNumeric)
+        const target = this.db
+          .prepare('SELECT id, tree_type FROM nodes WHERE id = ?')
+          .get(replacementNumeric) as { id: number; tree_type: string } | undefined
         if (!target) return false
+        if (target.tree_type !== row.tree_type) {
+          throw new Error(
+            `Cannot replace node ${numericId} in bank '${row.tree_type}' with node ${replacementNumeric} in bank '${target.tree_type}'`,
+          )
+        }
       }
 
       const now = Date.now()
@@ -1954,7 +1967,10 @@ export class MemoryDB {
          ORDER BY (LENGTH(path) - LENGTH(REPLACE(path, '/', ''))) ASC, path ASC, name ASC`,
       )
       .all(from)
+    // Clear source ext_key values before inserting into `to` so partial unique idx_nodes_ext_key never collides.
+    this.db.prepare('UPDATE nodes SET ext_key = NULL WHERE tree_type = ? AND ext_key IS NOT NULL').run(from)
     const idMap = new Map<number, number>()
+    const pendingMergedInto: Array<{ newId: number; oldMergedInto: number }> = []
     let movedNodes = 0
     let mergedLeaves = 0
 
@@ -1970,6 +1986,11 @@ export class MemoryDB {
         is_pinned = MAX(is_pinned, @is_pinned),
         content = CASE WHEN @updated_at >= updated_at THEN @content ELSE content END,
         keywords = CASE WHEN @updated_at >= updated_at THEN @keywords ELSE keywords END,
+        tags = CASE
+          WHEN @updated_at >= updated_at THEN COALESCE(NULLIF(@tags, ''), tags)
+          ELSE COALESCE(NULLIF(tags, ''), @tags)
+        END,
+        content_hash = CASE WHEN @updated_at >= updated_at THEN @content_hash ELSE content_hash END,
         status = CASE WHEN status = 'pending' AND @status = 'confirmed' THEN 'confirmed' ELSE status END,
         last_injected_at = MAX(last_injected_at, @last_injected_at),
         created_at = MIN(created_at, @created_at),
@@ -1977,8 +1998,20 @@ export class MemoryDB {
       WHERE id = @id
     `)
     const insertLeaf = this.db.prepare(`
-      INSERT INTO nodes (tree_type, parent_id, path, name, is_leaf, content, keywords, tags, scope, char_id, visibility, family, content_hash, reinforce_count, is_pinned, source, status, last_injected_at, created_at, updated_at)
-      VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO nodes (
+        tree_type, parent_id, path, name, is_leaf, content, keywords, tags, scope, char_id,
+        ext_key, visibility, family, mem_type, fact_kind, priority, scene_name,
+        workspace_id, repo_key, applicability, harness, branch, session_id,
+        content_hash, valid_from, valid_to, persistence, metadata_json, merged_into,
+        reinforce_count, is_pinned, source, status, last_injected_at, created_at, updated_at
+      )
+      VALUES (
+        ?, ?, ?, ?, 1, ?, ?, ?, ?, ?,
+        ?, ?, ?, ?, ?, ?, ?,
+        ?, ?, ?, ?, ?, ?,
+        ?, ?, ?, ?, ?, ?,
+        ?, ?, ?, ?, ?, ?, ?
+      )
     `)
 
     for (const row of rows) {
@@ -1995,11 +2028,14 @@ export class MemoryDB {
 
       if (Number(row.is_leaf ?? 0) === 1) {
         if (existing) {
+          const freshHash = row.content == null ? null : this.contentHashOf(String(row.content))
           mergeLeaf.run({
             reinforce_count: Number(row.reinforce_count ?? 1),
             is_pinned: Number(row.is_pinned ?? 0),
             content: row.content ?? null,
             keywords: row.keywords ?? null,
+            tags: row.tags == null ? '' : String(row.tags),
+            content_hash: freshHash,
             status: String(row.status ?? 'confirmed'),
             last_injected_at: Number(row.last_injected_at ?? 0),
             created_at: Number(row.created_at ?? now),
@@ -2009,6 +2045,7 @@ export class MemoryDB {
           idMap.set(sourceId, Number(existing.id))
           mergedLeaves += 1
         } else {
+          const oldMergedInto = row.merged_into == null ? null : Number(row.merged_into)
           const inserted = insertLeaf.run(
             to,
             targetParentId,
@@ -2019,9 +2056,25 @@ export class MemoryDB {
             row.tags ?? null,
             scope,
             charId,
+            row.ext_key ?? null,
             visibility,
             family,
-            row.content_hash ?? (row.content ? normalizedContentHash(String(row.content)) : null),
+            row.mem_type ?? null,
+            row.fact_kind ?? null,
+            Number(row.priority ?? 0),
+            row.scene_name ?? null,
+            row.workspace_id ?? null,
+            row.repo_key ?? null,
+            row.applicability ?? null,
+            row.harness ?? null,
+            row.branch ?? null,
+            row.session_id ?? null,
+            row.content_hash ?? (row.content ? this.contentHashOf(String(row.content)) : null),
+            row.valid_from ?? null,
+            row.valid_to ?? null,
+            row.persistence ?? null,
+            row.metadata_json ?? null,
+            oldMergedInto,
             Number(row.reinforce_count ?? 1),
             Number(row.is_pinned ?? 0),
             String(row.source ?? 'manual'),
@@ -2030,7 +2083,11 @@ export class MemoryDB {
             Number(row.created_at ?? now),
             Number(row.updated_at ?? now),
           )
-          idMap.set(sourceId, inserted.lastInsertRowid)
+          const newId = inserted.lastInsertRowid
+          idMap.set(sourceId, newId)
+          if (oldMergedInto !== null) {
+            pendingMergedInto.push({ newId, oldMergedInto })
+          }
         }
       } else if (existing) {
         idMap.set(sourceId, Number(existing.id))
@@ -2051,6 +2108,12 @@ export class MemoryDB {
         idMap.set(sourceId, inserted.lastInsertRowid)
       }
       movedNodes += 1
+    }
+
+    const remapMergedInto = this.db.prepare('UPDATE nodes SET merged_into = ? WHERE id = ?')
+    for (const item of pendingMergedInto) {
+      const remapped = idMap.get(item.oldMergedInto)
+      if (remapped !== undefined) remapMergedInto.run(remapped, item.newId)
     }
 
     this.db.prepare('DELETE FROM nodes WHERE tree_type = ?').run(from)
