@@ -213,6 +213,33 @@ function normalizeLayer(raw: Record<string, unknown> | undefined): Record<string
     if (clean && VALID_LOG_LEVELS.has(clean)) copy.logLevel = clean
     else delete copy.logLevel
   }
+  if ('distillChain' in copy) {
+    if (!Array.isArray(copy.distillChain)) {
+      delete copy.distillChain
+    } else {
+      copy.distillChain = copy.distillChain
+        .filter((item): item is Record<string, unknown> => isPlainObject(item))
+        .map((item) => sanitizeKeyCopy(item))
+    }
+  }
+  if ('layerRoutes' in copy) {
+    if (!isPlainObject(copy.layerRoutes)) {
+      delete copy.layerRoutes
+    } else {
+      const cleaned: Record<string, unknown> = {}
+      for (const [layer, entry] of Object.entries(sanitizeKeyCopy(copy.layerRoutes))) {
+        if (Array.isArray(entry)) {
+          const valid = entry
+            .filter((item): item is Record<string, unknown> => isPlainObject(item))
+            .map((item) => sanitizeKeyCopy(item))
+          if (valid.length > 0) cleaned[layer] = valid
+        } else if (isPlainObject(entry)) {
+          cleaned[layer] = sanitizeKeyCopy(entry)
+        }
+      }
+      copy.layerRoutes = cleaned
+    }
+  }
   delete copy.harnesses
   delete copy.banks
   delete copy.homeDir
@@ -297,6 +324,18 @@ export function loadConfig(opts: LoadConfigOptions = {}): TLMemoryConfigV3 {
   merged.bankMap = isPlainObject(merged.bankMap) ? sanitizeKeyCopy(merged.bankMap) : {}
   merged.defaultPolicy = merged.defaultPolicy as HarnessPolicy
   merged.distill = merged.distill as DistillRoute
+  if (Array.isArray(merged.distillChain)) {
+    merged.distillChain = merged.distillChain
+      .filter((item): item is Record<string, unknown> => isPlainObject(item))
+      .map((item) => sanitizeKeyCopy(item)) as unknown as DistillRoute[]
+  } else {
+    delete merged.distillChain
+  }
+  if (isPlainObject(merged.layerRoutes)) {
+    merged.layerRoutes = sanitizeKeyCopy(merged.layerRoutes)
+  } else {
+    delete merged.layerRoutes
+  }
   if (merged.embedding !== undefined && !isPlainObject(merged.embedding)) {
     delete merged.embedding
   } else if (merged.embedding !== undefined) {

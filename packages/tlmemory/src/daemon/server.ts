@@ -22,8 +22,11 @@ import { MarkdownStore } from '../core/markdown-store.js'
 import { runCompaction } from '../core/pipeline/compactor.js'
 import { MemoryConsolidatorV3 } from '../core/pipeline/consolidator.js'
 import { runL1Distill, type L1Message } from '../core/pipeline/l1.js'
+import { getL2PendingCount, runL2Scenes, type L2Result } from '../core/pipeline/l2.js'
+import { getL3PendingCount, runL3Persona, type L3Result } from '../core/pipeline/l3.js'
 import type { LlmClient } from '../core/pipeline/llm-client.js'
 import { RouteHealthStore } from '../core/pipeline/route-health.js'
+import { TriggerController } from '../core/pipeline/trigger.js'
 import { RecallEngine, type RecallRequest } from '../core/recall.js'
 import { reflect, type ReflectRequest } from '../core/reflect.js'
 import { reindexAll } from '../core/reindex.js'
@@ -127,6 +130,8 @@ export interface DaemonServerOptions {
   importAllowDirs?: string[]
   distPath?: string
   logLevel?: TLMemoryConfigV3['logLevel']
+  autoLayerMinMessages?: number
+  autoLayerIdleFlushMs?: number
   onShutdown?: () => void
 }
 
@@ -197,6 +202,11 @@ export class DaemonServer {
   private readonly recallEngine: RecallEngine
   private readonly consolidator: MemoryConsolidatorV3
   private readonly queue = new SerialTaskQueue()
+  private readonly triggers = new Map<string, TriggerController>()
+  private readonly pendingLayerKeys = new Set<string>()
+  private readonly autoLayerMinMessages: number
+  private readonly autoLayerIdleFlushMs: number
+  private idleFlushTimer: NodeJS.Timeout | null = null
   private readonly importAllowDirs: string[]
   private readonly distPath: string
   private readonly onShutdown?: () => void
@@ -254,6 +264,14 @@ export class DaemonServer {
     ]
     this.importAllowDirs = defaultImportAllowDirs(this.homeDir, extraAllowDirs)
     this.distPath = options.distPath ? path.resolve(options.distPath) : resolveDefaultWebDist()
+    this.autoLayerMinMessages =
+      typeof options.autoLayerMinMessages === 'number' && options.autoLayerMinMessages > 0
+        ? Math.trunc(options.autoLayerMinMessages)
+        : 6
+    this.autoLayerIdleFlushMs =
+      typeof options.autoLayerIdleFlushMs === 'number' && options.autoLayerIdleFlushMs >= 0
+        ? Math.trunc(options.autoLayerIdleFlushMs)
+        : 300_000
     this.onShutdown = options.onShutdown
   }
 
@@ -277,6 +295,7 @@ export class DaemonServer {
       const outcome = await this.tryBind(candidatePort)
       if (outcome === 'bound') {
         this.boundPort = candidatePort
+        this.startIdleFlushTimer()
         return 'bound'
       }
       if (outcome === 'eaddrinuse') {
@@ -295,6 +314,10 @@ export class DaemonServer {
   public stop(): Promise<void> {
     if (this.stopping) return Promise.resolve()
     this.stopping = true
+    if (this.idleFlushTimer) {
+      clearInterval(this.idleFlushTimer)
+      this.idleFlushTimer = null
+    }
     for (const client of this.clients) {
       try {
         client.terminate()
@@ -355,6 +378,89 @@ export class DaemonServer {
 
   public notifyPageUpdated(bankId: string, pageId: string, slug: string): void {
     this.broadcast({ type: 'PAGE_UPDATED', bankId, pageId, slug, timestamp: Date.now() })
+  }
+
+  private getOrCreateTrigger(family: MemoryFamily, bankId: string): TriggerController {
+    const key = `${family}:${bankId}`
+    let ctrl = this.triggers.get(key)
+    if (!ctrl) {
+      ctrl = new TriggerController({
+        minMessages: this.autoLayerMinMessages,
+        idleFlushMs: this.autoLayerIdleFlushMs,
+      })
+      this.triggers.set(key, ctrl)
+    }
+    return ctrl
+  }
+
+  private startIdleFlushTimer(): void {
+    if (this.idleFlushTimer || this.stopping) return
+    const intervalMs = Math.min(60_000, Math.max(50, Math.floor(this.autoLayerIdleFlushMs / 2) || 50))
+    this.idleFlushTimer = setInterval(() => {
+      if (this.stopping) return
+      const now = Date.now()
+      for (const [key, trigger] of this.triggers.entries()) {
+        if (!trigger.shouldTrigger(now).trigger) continue
+        const sep = key.indexOf(':')
+        if (sep <= 0) continue
+        const family = key.slice(0, sep) as MemoryFamily
+        const bankId = key.slice(sep + 1)
+        if (family !== 'work' && family !== 'chat') continue
+        void this.enqueueAutoLayers(family, bankId, { trigger })
+      }
+    }, intervalMs)
+    this.idleFlushTimer.unref?.()
+  }
+
+  private async runLayerCycle(
+    family: MemoryFamily,
+    bankId: string,
+    opts: { force?: boolean } = {},
+  ): Promise<{ l2: L2Result; l3: L3Result }> {
+    const l2 = await runL2Scenes(
+      { db: this.db, llm: this.llm!, markdownStore: this.markdownStore! },
+      family,
+      bankId,
+      { force: opts.force },
+    )
+    for (const page of l2.pages) {
+      this.notifyPageUpdated(bankId, page.id, page.slug)
+    }
+    const l3 = await runL3Persona(
+      { db: this.db, llm: this.llm!, markdownStore: this.markdownStore! },
+      family,
+      { force: opts.force, l2Requested: l2.personaUpdateRequested, bankId },
+    )
+    return { l2, l3 }
+  }
+
+  private enqueueAutoLayers(
+    family: MemoryFamily,
+    bankId: string,
+    opts: { trigger?: TriggerController } = {},
+  ): Promise<{ l2: L2Result; l3: L3Result } | null> {
+    if (this.stopping || !this.llm || !this.markdownStore) return Promise.resolve(null)
+    if (this.config?.enableAutoReflection === false) return Promise.resolve(null)
+    const key = `${family}:${bankId}`
+    if (this.pendingLayerKeys.has(key)) return Promise.resolve(null)
+    this.pendingLayerKeys.add(key)
+    return this.queue
+      .enqueue('layers', () => this.runLayerCycle(family, bankId))
+      .then((out) => {
+        if (out.l2.skippedReason === 'llm_failed' || out.l3.skippedReason === 'llm_failed') {
+          opts.trigger?.recordFailure()
+        } else {
+          opts.trigger?.recordSuccess()
+        }
+        return out
+      })
+      .catch(() => {
+        opts.trigger?.recordFailure()
+        return null
+      })
+      .finally(() => {
+        this.pendingLayerKeys.delete(key)
+      })
   }
 
   private tryBind(port: number): Promise<'bound' | 'eaddrinuse' | 'error'> {
@@ -790,6 +896,23 @@ export class DaemonServer {
         const allNodes = this.db.listNodesFiltered({ includeHistorical: true })
         const leafCount = allNodes.filter((n) => n.is_leaf === 1).length
         const pages = this.db.listPages()
+        const pendingBuckets = Array.from(this.triggers.entries())
+          .filter(([, t]) => t.pending() > 0)
+          .map(([key, t]) => ({
+            key,
+            pending: t.pending(),
+            threshold: t.currentThreshold(),
+            backedOff: t.isBackedOff(),
+          }))
+        const distillRoutes =
+          Array.isArray(this.config?.distillChain) && this.config!.distillChain.length > 0
+            ? this.config!.distillChain.length
+            : this.config?.distill?.kind === 'openai-compat'
+              ? 1
+              : 0
+        const layerRouteKeys = this.config?.layerRoutes
+          ? Object.keys(this.config.layerRoutes)
+          : []
         this.sendJson(res, 200, {
           ok: true,
           service: 'tlmemory',
@@ -801,6 +924,25 @@ export class DaemonServer {
           queue: this.queue.stats(),
           vectorReady: this.vectorProvider !== null,
           wsClients: this.clients.size,
+          autoLayers: {
+            enabled:
+              this.config?.enableAutoReflection !== false &&
+              this.llm !== null &&
+              this.markdownStore !== null,
+            pendingBuckets,
+            l3Pending: {
+              work: getL3PendingCount(this.db, 'work'),
+              chat: getL3PendingCount(this.db, 'chat'),
+            },
+            l2GlobalPending: {
+              work: getL2PendingCount(this.db, 'work', 'global'),
+              chat: getL2PendingCount(this.db, 'chat', 'global'),
+            },
+          },
+          routing: {
+            distillChainLength: distillRoutes,
+            layerRoutes: layerRouteKeys,
+          },
         })
         return
       }
@@ -1163,7 +1305,24 @@ export class DaemonServer {
             result.status === 'accepted' ? 'completed' : result.status,
             { bankId, receiptId: result.receiptId },
           )
-          if (result.insertedIds.length > 0) this.notifyTreeChanged(bankId)
+          if (result.insertedIds.length > 0) {
+            this.notifyTreeChanged(bankId)
+            const retainScope =
+              typeof body.scope === 'string' && VALID_PARTITIONS.has(body.scope)
+                ? (body.scope as MemoryPartition)
+                : 'work'
+            if (retainScope !== 'rp' && retainScope !== 'lore') {
+              const family: MemoryFamily = retainScope === 'core' ? 'chat' : 'work'
+              const trigger = this.getOrCreateTrigger(family, bankId)
+              const now = Date.now()
+              for (let i = 0; i < result.insertedIds.length; i += 1) {
+                trigger.recordMessage(now)
+              }
+              if (trigger.shouldTrigger(now).trigger) {
+                void this.enqueueAutoLayers(family, bankId, { trigger })
+              }
+            }
+          }
           this.sendJson(res, 200, result)
         } catch (err) {
           this.notifyDistillStatus('failed', { bankId, detail: (err as Error).message })
@@ -1396,6 +1555,33 @@ export class DaemonServer {
           recalledCount: state?.recalledCount ?? 0,
           lastRecalledAt: state?.lastRecalledAt ?? null,
         })
+        return
+      }
+
+      if (method === 'POST' && pathname === '/api/distill/layers') {
+        const body = await this.readBodyOr413(req, res)
+        if (body === null) return
+        if (!this.llm) {
+          this.sendJson(res, 503, { error: 'LLM distillation is not configured' })
+          return
+        }
+        if (!this.markdownStore) {
+          this.sendJson(res, 503, { error: 'MarkdownStore is not configured' })
+          return
+        }
+        const scope = typeof body.scope === 'string' ? body.scope.trim().toLowerCase() : ''
+        if (scope === 'rp' || scope === 'lore') {
+          this.sendJson(res, 400, { error: 'L2/L3 distillation excludes isolated rp/lore scopes' })
+          return
+        }
+        const family: MemoryFamily = body.family === 'chat' || scope === 'core' ? 'chat' : 'work'
+        const bankId =
+          typeof body.bankId === 'string' && body.bankId.trim() ? body.bankId.trim() : 'global'
+        const force = body.force === true
+        const out = await this.queue.enqueue('layers', () =>
+          this.runLayerCycle(family, bankId, { force }),
+        )
+        this.sendJson(res, 200, { ok: true, family, bankId, ...out })
         return
       }
 

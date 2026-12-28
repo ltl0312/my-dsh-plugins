@@ -50,6 +50,7 @@
     }
   },
   "files": [
+    "assets",
     "dist",
     "web/dist",
     "web/client.js",

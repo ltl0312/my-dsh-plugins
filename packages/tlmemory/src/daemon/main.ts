@@ -15,6 +15,8 @@ import {
   writeDaemonInfo,
 } from './client.js'
 import { DAEMON_VERSION, DaemonServer } from './server.js'
+import { ensureLocalTlembed } from './tlembed-ensure.js'
+import type { TLMemoryConfigV3 } from '../core/types.js'
 
 export interface ParsedDaemonArgs {
   command: 'start' | 'status' | 'stop'
@@ -77,7 +79,7 @@ function readExistingToken(homeDir: string): string | null {
 export function createDaemonServer(
   args: ParsedDaemonArgs,
   onShutdown?: () => void,
-): { server: DaemonServer; db: MemoryDB; dbPath: string; homeDir: string } {
+): { server: DaemonServer; db: MemoryDB; dbPath: string; homeDir: string; config: TLMemoryConfigV3 } {
   const homeDir = defaultHomeDir(args.home)
   const cfg = loadConfig({ homeDir })
   const dbPath = args.db ?? cfg.dbPath
@@ -86,9 +88,22 @@ export function createDaemonServer(
 
   const db = new MemoryDB(dbPath)
   const markdownStore = new MarkdownStore(homeDir)
+  const distillChain =
+    Array.isArray(cfg.distillChain) && cfg.distillChain.length > 0
+      ? cfg.distillChain.filter((r) => r && typeof r === 'object' && r.kind === 'openai-compat')
+      : cfg.distill.kind === 'openai-compat'
+        ? [cfg.distill]
+        : []
+  const layerRoutes = cfg.layerRoutes && Object.keys(cfg.layerRoutes).length > 0 ? cfg.layerRoutes : undefined
+  const hasUsableLayerRoute =
+    layerRoutes !== undefined &&
+    Object.values(layerRoutes).some((entry) => {
+      const list = Array.isArray(entry) ? entry : [entry]
+      return list.some((r) => r && typeof r === 'object' && r.kind === 'openai-compat')
+    })
   const llm =
-    cfg.distill.kind === 'openai-compat'
-      ? new LlmClient({ db, distillChain: [cfg.distill] })
+    distillChain.length > 0 || hasUsableLayerRoute
+      ? new LlmClient({ db, distillChain, layerRoutes })
       : null
 
   const server = new DaemonServer({
@@ -102,19 +117,25 @@ export function createDaemonServer(
     markdownStore,
     onShutdown,
   })
-  return { server, db, dbPath, homeDir }
+  return { server, db, dbPath, homeDir, config: cfg }
 }
 
 async function runStart(args: ParsedDaemonArgs): Promise<number> {
   let cleanedUp = false
   let server: DaemonServer | null = null
   let db: MemoryDB | null = null
+  let stopTlembed: (() => void) | null = null
   let homeDir = defaultHomeDir(args.home)
 
   const cleanupAndExit = async (code: number): Promise<void> => {
     if (cleanedUp) return
     cleanedUp = true
     removeDaemonInfo(homeDir, process.pid)
+    try {
+      stopTlembed?.()
+    } catch {
+      /* ignore */
+    }
     try {
       await server?.stop()
     } catch {
@@ -154,6 +175,15 @@ async function runStart(args: ParsedDaemonArgs): Promise<number> {
     dbPath,
     version: DAEMON_VERSION,
     startedAt: Date.now(),
+  })
+
+  // Fire-and-forget: start local loopback tlembed only when unreachable (e.g. DSH not open).
+  void ensureLocalTlembed(created.config.embedding).then((res) => {
+    if (res.stop && !cleanedUp) {
+      stopTlembed = res.stop
+    } else if (res.stop && cleanedUp) {
+      res.stop()
+    }
   })
 
   process.once('SIGINT', () => {

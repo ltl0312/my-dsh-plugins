@@ -385,6 +385,14 @@ function installAntigravityDesktop(homeDir, pkgRoot, dryRun) {
     buildHookShim(path.join(hooksDistDir, 'antigravity-stop.js')),
     dryRun,
   )
+  const sidecarAssetDir = path.join(pkgRoot, 'assets', 'antigravity-sidecar')
+  const sidecarTargetDir = path.join(pluginDir, 'sidecars', 'panel')
+  for (const filename of ['sidecar.json', 'main.mjs', 'index.html']) {
+    const srcPath = path.join(sidecarAssetDir, filename)
+    if (fs.existsSync(srcPath)) {
+      writeFileSafe(path.join(sidecarTargetDir, filename), fs.readFileSync(srcPath, 'utf8'), dryRun)
+    }
+  }
   return { target: 'antigravity', pluginDir }
 }
 

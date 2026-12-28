@@ -265,6 +265,8 @@ export interface TLMemoryConfigLayer {
   bankMap?: Record<string, string>
   defaultPolicy?: Partial<HarnessPolicy>
   distill?: Partial<DistillRoute>
+  distillChain?: DistillRoute[]
+  layerRoutes?: Record<string, DistillRoute | DistillRoute[]>
   embedding?: EmbeddingConfigV3
   logLevel?: 'silent' | 'error' | 'warn' | 'info' | 'debug'
 }
@@ -286,6 +288,8 @@ export interface TLMemoryConfigV3 {
   bankMap: Record<string, string>
   defaultPolicy: HarnessPolicy
   distill: DistillRoute
+  distillChain?: DistillRoute[]
+  layerRoutes?: Record<string, DistillRoute | DistillRoute[]>
   harnesses: Record<string, TLMemoryConfigLayer>
   banks: Record<string, TLMemoryConfigLayer>
   embedding?: EmbeddingConfigV3
