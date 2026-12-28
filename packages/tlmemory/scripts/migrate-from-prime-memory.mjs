@@ -311,10 +311,25 @@ function parseIndentedYamlMap(lines, startIndex, baseIndent) {
       while (nextIdx < lines.length && (!lines[nextIdx].trim() || lines[nextIdx].trim().startsWith('#'))) {
         nextIdx += 1
       }
-      if (nextIdx < lines.length && lines[nextIdx].search(/\S/) > indent && !lines[nextIdx].trim().startsWith('- ')) {
-        const nested = parseIndentedYamlMap(lines, nextIdx, lines[nextIdx].search(/\S/))
-        out[key] = nested.value
-        i = nested.nextIndex
+      if (nextIdx < lines.length && lines[nextIdx].search(/\S/) > indent) {
+        if (!lines[nextIdx].trim().startsWith('- ')) {
+          const nested = parseIndentedYamlMap(lines, nextIdx, lines[nextIdx].search(/\S/))
+          out[key] = nested.value
+          i = nested.nextIndex
+        } else {
+          // Skip nested YAML sequence items cleanly so sibling keys below it still parse
+          out[key] = null
+          i = nextIdx
+          while (i < lines.length) {
+            const seqTrim = lines[i].trim()
+            if (!seqTrim || seqTrim.startsWith('#')) {
+              i += 1
+              continue
+            }
+            if (lines[i].search(/\S/) <= indent) break
+            i += 1
+          }
+        }
       } else {
         out[key] = null
         i += 1
@@ -383,6 +398,11 @@ function extractDshMemoryYamlConfig(patchPath) {
 }
 
 function buildConfigPatchFromPrimeYaml(raw, scrubber) {
+  // dsh-prime-memory nests runtime settings (directBaseURL, directApiKey, embedRemoteBaseURL, ...) under `config.live`
+  const effective =
+    raw && typeof raw.live === 'object' && raw.live !== null && !Array.isArray(raw.live)
+      ? { ...raw.live, ...raw }
+      : raw
   const patch = {}
   const distill = {}
   const embedding = {}
@@ -402,14 +422,16 @@ function buildConfigPatchFromPrimeYaml(raw, scrubber) {
     'dbPath',
   ]
   for (const key of directCopy) {
-    if (raw[key] !== undefined && raw[key] !== null) patch[key] = raw[key]
+    if (effective[key] !== undefined && effective[key] !== null) patch[key] = effective[key]
   }
-  if (raw.bankMap && typeof raw.bankMap === 'object' && !Array.isArray(raw.bankMap)) {
-    patch.bankMap = raw.bankMap
+  if (effective.bankMap && typeof effective.bankMap === 'object' && !Array.isArray(effective.bankMap)) {
+    patch.bankMap = effective.bankMap
   }
 
   const distillMap = {
+    directBaseURL: 'baseUrl',
     directBaseUrl: 'baseUrl',
+    distillBaseURL: 'baseUrl',
     distillBaseUrl: 'baseUrl',
     directModel: 'model',
     distillModel: 'model',
@@ -421,9 +443,11 @@ function buildConfigPatchFromPrimeYaml(raw, scrubber) {
     distillApiKeyEnv: 'apiKeyEnv',
     directApiKey: 'apiKey',
     distillApiKey: 'apiKey',
+    distillTimeoutMs: 'timeoutMs',
+    reasoningEffort: 'reasoningEffort',
   }
   for (const [srcKey, dstKey] of Object.entries(distillMap)) {
-    const val = raw[srcKey]
+    const val = effective[srcKey]
     if (val === undefined || val === null || val === '') continue
     distill[dstKey] = val
     if (dstKey === 'apiKey' && typeof val === 'string') {
@@ -437,10 +461,14 @@ function buildConfigPatchFromPrimeYaml(raw, scrubber) {
   }
 
   const embedMap = {
+    embedRemoteBaseURL: 'baseUrl',
     embedRemoteBaseUrl: 'baseUrl',
+    embedBaseURL: 'baseUrl',
     embedBaseUrl: 'baseUrl',
     embedRemoteModel: 'model',
     embedModel: 'model',
+    embedRemoteDimensions: 'dimensions',
+    embedDimensions: 'dimensions',
     embedRemoteApiKeyEnv: 'apiKeyEnv',
     embedApiKeyEnv: 'apiKeyEnv',
     embedRemoteApiKey: 'apiKey',
@@ -448,7 +476,7 @@ function buildConfigPatchFromPrimeYaml(raw, scrubber) {
     embedEnabled: 'enabled',
   }
   for (const [srcKey, dstKey] of Object.entries(embedMap)) {
-    const val = raw[srcKey]
+    const val = effective[srcKey]
     if (val === undefined || val === null || val === '') continue
     embedding[dstKey] = val
     if (dstKey === 'apiKey' && typeof val === 'string') {
@@ -463,8 +491,8 @@ function buildConfigPatchFromPrimeYaml(raw, scrubber) {
     patch.embedding = embedding
   }
 
-  // Register any additional secret-shaped raw keys with the scrubber.
-  for (const [k, v] of Object.entries(raw)) {
+  // Register any additional secret-shaped raw/live keys with the scrubber.
+  for (const [k, v] of Object.entries(effective)) {
     if (SECRET_KEY_RE.test(k) && typeof v === 'string' && v.trim()) {
       scrubber.add(v)
       if (!secretFields.includes(k)) secretFields.push(k)

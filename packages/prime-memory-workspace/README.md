@@ -1,5 +1,7 @@
 # dsh-plugin-prime-memory-workspace
 
+> **已由 `dsh-plugin-tlmemory` v3.0.0 接管**：自 2026-12-28 起，`dsh-prime-memory` 已切换为 `tlmemory v3`（统一守护进程 + MCP + Antigravity/Codex/DSH 跨 Agent 记忆），工作区/公共桶筛选与 CSV 导出视图已内置于 `tlmemory` 面板中；本包保留作为历史只读参考，不再默认启用。
+
 `dsh-prime-memory` 的**只读**配套面板：按工作区隔离查看记忆记录，`global`（未归属工作区）记录单独成「公共」桶，并可按当前工作区范围导出 CSV。
 
 不改 `dsh-prime-memory` 一行代码，不新增后端：只调用它已经对外提供的只读 RPC
