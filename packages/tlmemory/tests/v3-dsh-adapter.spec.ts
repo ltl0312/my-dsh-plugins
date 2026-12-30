@@ -522,6 +522,81 @@ describe('tlmemory v3 DSH adapter', () => {
     }
   })
 
+  it('DSH session/event retains completed turns, ignores recall/non-user/non-completed turns, and respects enableAutoReflection', async () => {
+    const homeDir = makeTempDir('tlmem-dsh-session-ev-')
+    const retainBodies: Array<Record<string, unknown>> = []
+    const fakeDaemon = http.createServer((req, res) => {
+      const chunks: Buffer[] = []
+      req.on('data', (c: Buffer) => chunks.push(c))
+      req.on('end', () => {
+        if (req.url === '/api/retain') {
+          retainBodies.push(JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>)
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ status: 'accepted', insertedIds: [] }))
+      })
+    })
+    await new Promise<void>((resolve) => fakeDaemon.listen(0, '127.0.0.1', resolve))
+    const addr = fakeDaemon.address() as { port: number }
+    const baseUrl = `http://127.0.0.1:${addr.port}`
+    const session = { header: { id: 'dsh-s1', cwd: homeDir } }
+
+    const host = createFakeDshContext()
+    const dispose = applyDshAdapter(
+      host.ctx,
+      { enableAutoReflection: true, serverPort: addr.port },
+      { homeDir, ensureDaemonFn: async () => ({ baseUrl, token: 'tok' }) },
+    )
+    try {
+      // Completed turn with recall + plugin injection (skipped) + real user + assistant
+      await host.emit('session/event', session, { type: 'turn/start', data: { turn: 1 } })
+      await host.emit('session/event', session, {
+        type: 'user/message',
+        data: { content: [{ type: 'text', text: '<relevant-memories>old</relevant-memories>' }], source: { kind: 'plugin:memory', form: 'recall' } },
+      })
+      await host.emit('session/event', session, {
+        type: 'user/message',
+        data: { content: [{ type: 'text', text: 'system noise' }], source: { kind: 'plugin' } },
+      })
+      await host.emit('session/event', session, {
+        type: 'user/message',
+        data: { content: [{ type: 'text', text: 'Remember we always use pnpm' }], source: { kind: 'user' } },
+      })
+      await host.emit('session/event', session, {
+        type: 'assistant/message',
+        data: { turn: 1, step: 0, message: { content: [{ type: 'text', text: 'Noted, pnpm only.' }] } },
+      })
+      await host.emit('session/event', session, {
+        type: 'turn/end',
+        data: { turn: 1, reason: { kind: 'completed' } },
+      })
+
+      // Aborted turn must NOT retain
+      await host.emit('session/event', session, { type: 'turn/start', data: { turn: 2 } })
+      await host.emit('session/event', session, {
+        type: 'user/message',
+        data: { content: [{ type: 'text', text: 'Canceled turn' }], source: { kind: 'user' } },
+      })
+      await host.emit('session/event', session, {
+        type: 'turn/end',
+        data: { turn: 2, reason: { kind: 'aborted' } },
+      })
+
+      await new Promise((r) => setTimeout(r, 120))
+      expect(retainBodies).toHaveLength(1)
+      expect(retainBodies[0].harness).toBe('dsh')
+      expect(retainBodies[0].sessionId).toBe('dsh-s1')
+      expect(retainBodies[0].turnKey).toBe('dsh-s1:turn-1')
+      expect(retainBodies[0].messages).toEqual([
+        { role: 'user', content: 'Remember we always use pnpm' },
+        { role: 'assistant', content: 'Noted, pnpm only.' },
+      ])
+    } finally {
+      dispose()
+      await new Promise<void>((resolve) => fakeDaemon.close(() => resolve()))
+    }
+  })
+
   it('loopback DSH ctx.llm callback bridge requires bearer token and streams via ctx.llm', async () => {
     const host = createFakeDshContext()
     const dispose = applyDshAdapter(

@@ -8,7 +8,7 @@ import { redactSecrets } from '../lifecycle/redact.js'
 import type { DistillRoute } from '../types.js'
 
 export const DEFAULT_ROUTE_TIMEOUT_MS = 30_000
-export const DEFAULT_MAX_TOKENS = 1_024
+export const DEFAULT_MAX_TOKENS = 8_192
 const HIGH_REASONING_EFFORTS = new Set(['high', 'xhigh', 'max'])
 
 export type LlmLayer = 'l1' | 'l2' | 'l3' | 'reflect' | 'compact' | 'consolidate' | (string & {})

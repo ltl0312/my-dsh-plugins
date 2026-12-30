@@ -32,9 +32,9 @@ export interface MatcherHookGroup {
 
 export interface DesktopHooksConfig {
   tlmemory: {
-    SessionStart: MatcherHookGroup[]
-    PreInvocation: MatcherHookGroup[]
-    Stop: MatcherHookGroup[]
+    SessionStart: CommandHookEntry[]
+    PreInvocation: CommandHookEntry[]
+    Stop: CommandHookEntry[]
   }
 }
 
@@ -68,9 +68,9 @@ export function buildDesktopPluginJson(version = '3.0.0'): DesktopPluginManifest
 export function buildDesktopHooksJson(): DesktopHooksConfig {
   return {
     tlmemory: {
-      SessionStart: [{ hooks: [{ type: 'command', command: 'node ./scripts/session-start.mjs', timeout: 10 }] }],
-      PreInvocation: [{ hooks: [{ type: 'command', command: 'node ./scripts/pre-invocation.mjs', timeout: 10 }] }],
-      Stop: [{ hooks: [{ type: 'command', command: 'node ./scripts/stop.mjs', timeout: 10 }] }],
+      SessionStart: [{ type: 'command', command: 'node ./scripts/session-start.mjs', timeout: 10 }],
+      PreInvocation: [{ type: 'command', command: 'node ./scripts/pre-invocation.mjs', timeout: 10 }],
+      Stop: [{ type: 'command', command: 'node ./scripts/stop.mjs', timeout: 10 }],
     },
   }
 }

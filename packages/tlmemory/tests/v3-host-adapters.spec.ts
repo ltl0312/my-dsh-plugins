@@ -650,7 +650,7 @@ describe('templates & install-agents.mjs (temp $HOME)', () => {
     )
   })
 
-  it('Desktop plugin.json contains ONLY allowed top-level fields and hooks.json wraps tlmemory namespace', () => {
+  it('Desktop plugin.json contains ONLY allowed top-level fields and hooks.json uses flat handler arrays', () => {
     const manifest = buildDesktopPluginJson('3.0.0')
     expect(Object.keys(manifest).sort()).toEqual(
       ['description', 'displayName', 'name', 'suggestedPrompts', 'version'],
@@ -658,6 +658,14 @@ describe('templates & install-agents.mjs (temp $HOME)', () => {
     const hooks = buildDesktopHooksJson()
     expect(Object.keys(hooks)).toEqual(['tlmemory'])
     expect(Object.keys(hooks.tlmemory).sort()).toEqual(['PreInvocation', 'SessionStart', 'Stop'])
+    for (const eventName of ['SessionStart', 'PreInvocation', 'Stop'] as const) {
+      const entries = hooks.tlmemory[eventName]
+      expect(entries.length).toBe(1)
+      expect(entries[0].type).toBe('command')
+      expect(typeof entries[0].command).toBe('string')
+      expect(typeof entries[0].timeout).toBe('number')
+      expect('hooks' in entries[0]).toBe(false)
+    }
   })
 
   it('mergeCodexConfigToml preserves existing [features], sets hooks=true, and writes inline env idempotently', () => {
@@ -781,9 +789,9 @@ describe('templates & install-agents.mjs (temp $HOME)', () => {
       ['description', 'displayName', 'name', 'suggestedPrompts', 'version'],
     )
     const agHooks = JSON.parse(fs.readFileSync(path.join(pluginDir, 'hooks.json'), 'utf8'))
-    expect(agHooks.tlmemory.SessionStart[0].hooks[0].command).toBe('node ./scripts/session-start.mjs')
-    expect(agHooks.tlmemory.PreInvocation[0].hooks[0].command).toBe('node ./scripts/pre-invocation.mjs')
-    expect(agHooks.tlmemory.Stop[0].hooks[0].command).toBe('node ./scripts/stop.mjs')
+    expect(agHooks.tlmemory.SessionStart[0].command).toBe('node ./scripts/session-start.mjs')
+    expect(agHooks.tlmemory.PreInvocation[0].command).toBe('node ./scripts/pre-invocation.mjs')
+    expect(agHooks.tlmemory.Stop[0].command).toBe('node ./scripts/stop.mjs')
     const agMcp = JSON.parse(fs.readFileSync(path.join(pluginDir, 'mcp_config.json'), 'utf8'))
     expect(agMcp.mcpServers.tlmemory.env).toEqual({ TLMEMORY_HARNESS: 'antigravity' })
     expect(agMcp.mcpServers.tlmemory.args[0]).toContain(path.join('dist', 'mcp.js'))

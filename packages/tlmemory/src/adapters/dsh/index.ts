@@ -509,6 +509,109 @@ export function applyDshAdapter(
         return typeof next === 'function' ? next() : undefined
       }),
     )
+
+    // 4) Real DSH host event stream: `session/event` (session, { type, data }).
+    // Accumulates user/message + assistant/message per turn and retains asynchronously on completed turn/end.
+    const MAX_TURN_BUFFERS = 64
+    const turnBuffers = new Map<string, { turn: number | null; messages: Array<{ role: string; content: string }> }>()
+    const getOrResetTurnBuffer = (key: string, turn?: number) => {
+      let buf = turnBuffers.get(key)
+      if (!buf) {
+        if (turnBuffers.size >= MAX_TURN_BUFFERS) {
+          const oldestKey = turnBuffers.keys().next().value
+          if (oldestKey !== undefined) turnBuffers.delete(oldestKey)
+        }
+        buf = { turn: typeof turn === 'number' ? turn : null, messages: [] }
+        turnBuffers.set(key, buf)
+      } else if (typeof turn === 'number' && buf.turn !== turn) {
+        buf.turn = turn
+        buf.messages = []
+      }
+      return buf
+    }
+
+    hookDisposers.push(
+      onEvent('session/event', (session: unknown, event: unknown) => {
+        try {
+          if (!event || typeof event !== 'object') return
+          const ev = event as { type?: unknown; data?: unknown }
+          const evType = typeof ev.type === 'string' ? ev.type : ''
+          if (
+            evType !== 'turn/start' &&
+            evType !== 'user/message' &&
+            evType !== 'assistant/message' &&
+            evType !== 'turn/end'
+          ) {
+            return
+          }
+          const sessionId = extractSessionId(session)
+          const bufKey = sessionId ?? '__default__'
+          const data = ev.data && typeof ev.data === 'object' ? (ev.data as Record<string, unknown>) : {}
+
+          if (evType === 'turn/start') {
+            getOrResetTurnBuffer(bufKey, typeof data.turn === 'number' ? data.turn : undefined)
+            return
+          }
+
+          if (evType === 'user/message') {
+            if (isRecallMessage(data)) return
+            const srcKind = (data.source as { kind?: unknown } | undefined)?.kind
+            if (typeof srcKind === 'string' && srcKind !== 'user') return
+            const text = extractMessageText(data)
+            if (!text) return
+            const buf = getOrResetTurnBuffer(bufKey)
+            buf.messages.push({ role: 'user', content: text })
+            return
+          }
+
+          if (evType === 'assistant/message') {
+            const msg = data.message ?? data
+            const text = extractMessageText(msg)
+            if (!text) return
+            const buf = getOrResetTurnBuffer(bufKey, typeof data.turn === 'number' ? data.turn : undefined)
+            buf.messages.push({ role: 'assistant', content: text })
+            return
+          }
+
+          // turn/end
+          const buf = turnBuffers.get(bufKey)
+          turnBuffers.delete(bufKey)
+          if (!buf || buf.messages.length === 0) return
+
+          const reasonObj = data.reason as { kind?: unknown } | string | undefined
+          const reasonKind = typeof reasonObj === 'string' ? reasonObj : reasonObj?.kind
+          if (reasonKind !== 'completed') return
+
+          const cfgNow = readConfig()
+          if (cfgNow.enableAutoReflection === false) return
+
+          const bankId = resolveBankIdFromSource(session) ?? 'global'
+          const turnNum = typeof data.turn === 'number' ? data.turn : buf.turn
+          const turnKey =
+            turnNum !== null && turnNum !== undefined ? `${sessionId ?? 'dsh'}:turn-${turnNum}` : undefined
+          const messages = buf.messages
+          void getClient()
+            .then((client) =>
+              client?.retain({
+                bankId,
+                harness: 'dsh',
+                source: 'dsh',
+                sessionId,
+                turnKey,
+                messages,
+              }),
+            )
+            .catch((err) => {
+              ctx.logger?.warn?.('[tlmemory] session/event retain failed:', err)
+            })
+        } catch (err) {
+          ctx.logger?.warn?.('[tlmemory] session/event handler error:', err)
+        }
+      }),
+    )
+    hookDisposers.push(() => {
+      turnBuffers.clear()
+    })
   }
 
   return () => {
