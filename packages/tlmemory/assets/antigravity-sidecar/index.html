@@ -144,7 +144,11 @@
           <input id="qInput" class="grow" placeholder="搜索记忆标题、正文、关键词…" />
           <button id="btnSearch" class="btn primary">搜索</button>
         </div>
-        <div class="row">
+        <div class="row" style="margin-bottom:6px">
+          <select id="bankFilter" class="grow" style="min-width:180px">
+            <option value="">全部工作区（汇总视图）</option>
+            <option value="global">全局共享</option>
+          </select>
           <select id="visFilter" style="width:auto">
             <option value="">全部作用域</option>
             <option value="workspace">工作区</option>
@@ -164,8 +168,9 @@
             <option value="retired">已退场</option>
           </select>
           <button id="btnNewNode" class="btn">+ 新建</button>
-          <button id="btnExportCsv" class="btn">CSV</button>
+          <button id="btnExportCsv" class="btn" title="将当前筛选条件下的记忆导出为 CSV 表格文件">导出CSV</button>
         </div>
+        <div id="bankHint" class="muted hidden"></div>
       </div>
       <div id="nodesMeta" class="muted" style="margin-top:8px;margin-bottom:4px"></div>
       <div id="nodesList" style="display:flex;flex-direction:column;gap:8px"></div>
@@ -268,6 +273,7 @@
       <input id="edId" type="hidden" />
       <div class="field"><label>标题</label><input id="edName" /></div>
       <div class="field"><label>正文</label><textarea id="edContent"></textarea></div>
+      <div class="field"><label>目标工作区</label><select id="edBank"><option value="global">全局共享 (global)</option></select></div>
       <div class="stats-grid">
         <div class="field"><label>分区</label><select id="edScope"><option value="work">work</option><option value="core">core</option><option value="rp">rp</option><option value="lore">lore</option></select></div>
         <div class="field"><label>作用域</label><select id="edVis"><option value="workspace">workspace</option><option value="global">global</option></select></div>
@@ -286,7 +292,75 @@
     const $ = (id) => document.getElementById(id);
     let currentTab = 'nodes';
     let lastNodes = [];
+    let projectMap = new Map();
+    let projectList = [];
     let toastTimer = null;
+
+    function projectLabel(treeType) {
+      if (!treeType || treeType === 'global') return '全局共享';
+      const p = projectMap.get(treeType);
+      return p?.name || treeType;
+    }
+
+    async function loadProjects() {
+      try {
+        const res = await api('/api/projects');
+        const list = Array.isArray(res?.data) ? res.data : [];
+        const globalCount = Number(res?.globalLeafCount ?? 0);
+        projectList = list;
+        projectMap = new Map(list.map((p) => [p.scope, p]));
+
+        const prevBank = $('bankFilter').value;
+        const opts = [
+          `<option value="">全部工作区（${list.length} 个项目 + 全局）</option>`,
+          `<option value="global">全局共享 (${globalCount})</option>`,
+          ...list.map((p) => {
+            const miss = p.rootExists === false ? ' ⚠目录离线' : '';
+            const src = Array.isArray(p.harnesses) && p.harnesses.length ? ` · ${p.harnesses.join('/')}` : '';
+            return `<option value="${esc(p.scope)}">${esc(p.name)} (${p.leafCount})${esc(src)}${miss}</option>`;
+          }),
+        ];
+        $('bankFilter').innerHTML = opts.join('');
+        if (prevBank && (prevBank === 'global' || projectMap.has(prevBank))) {
+          $('bankFilter').value = prevBank;
+        }
+
+        const prevEd = $('edBank').value;
+        $('edBank').innerHTML = [
+          `<option value="global">全局共享 (global)</option>`,
+          ...list.map((p) => `<option value="${esc(p.scope)}">${esc(p.name)} (${esc(p.scope)})</option>`),
+        ].join('');
+        if (prevEd) $('edBank').value = prevEd;
+
+        updateBankHint();
+      } catch {
+        // Keep existing dropdown options if projects endpoint unavailable.
+      }
+    }
+
+    function updateBankHint() {
+      const sel = $('bankFilter').value;
+      const hint = $('bankHint');
+      if (!sel) {
+        hint.textContent = '汇总视图：仅用于管理面板浏览；实际 Agent 对话时仍只召回「当前仓库 + 全局共享」，绝不混入其他项目记忆。';
+        hint.classList.remove('hidden');
+        return;
+      }
+      if (sel === 'global') {
+        hint.textContent = '全局共享库：所有 Agent（DSH / Antigravity / Codex）在任意工作区都会共同参考这里的规则与偏好。';
+        hint.classList.remove('hidden');
+        return;
+      }
+      const p = projectMap.get(sel);
+      if (p) {
+        const src = Array.isArray(p.harnesses) && p.harnesses.length ? `写入来源：${p.harnesses.join(' / ')}` : '写入来源：未知';
+        const rootText = p.root ? `路径：${p.root}${p.rootExists === false ? '（本机目录不存在，记忆仍安全保留）' : ''}` : '';
+        hint.textContent = `${src}${rootText ? ' · ' + rootText : ''} · 仅在打开该仓库的 Agent 中自动召回`;
+        hint.classList.remove('hidden');
+      } else {
+        hint.classList.add('hidden');
+      }
+    }
 
     function toast(msg, isErr = false) {
       const el = $('toast');
@@ -294,7 +368,7 @@
       el.style.borderColor = isErr ? 'var(--bad)' : 'var(--accent)';
       el.classList.remove('hidden');
       clearTimeout(toastTimer);
-      toastTimer = setTimeout(() => el.classList.add('hidden'), 3200);
+      toastTimer = setTimeout(() => el.classList.add('hidden'), isErr ? 5000 : 6000);
     }
 
     async function api(url, opts = {}) {
@@ -373,29 +447,39 @@
     async function loadNodes() {
       const qs = new URLSearchParams();
       if ($('qInput').value.trim()) qs.set('q', $('qInput').value.trim());
+      if ($('bankFilter').value) qs.set('bankId', $('bankFilter').value);
       if ($('visFilter').value) qs.set('visibility', $('visFilter').value);
       if ($('scopeFilter').value) qs.set('scope', $('scopeFilter').value);
       if ($('stFilter').value) qs.set('status', $('stFilter').value);
       qs.set('limit', '60');
+      updateBankHint();
       try {
         const res = await api('/api/nodes?' + qs.toString());
         const list = Array.isArray(res?.data) ? res.data : (Array.isArray(res?.nodes) ? res.nodes : (Array.isArray(res?.items) ? res.items : (Array.isArray(res) ? res : [])));
         lastNodes = list;
-        $('nodesMeta').textContent = `显示 ${list.length} 条记忆（点击卡片展开/编辑）`;
-        $('nodesList').innerHTML = list.map((n, i) => `
+        const viewLabel = $('bankFilter').value ? projectLabel($('bankFilter').value) : '全部工作区';
+        $('nodesMeta').textContent = `[${viewLabel}] 显示 ${list.length} 条记忆（单页上限 60，点击卡片展开/编辑）`;
+        $('nodesList').innerHTML = list.map((n, i) => {
+          const isGlobal = n.tree_type === 'global' || n.visibility === 'global';
+          const projName = projectLabel(n.tree_type || n.bank_id);
+          const origin = n.origin_harness || n.harness || '';
+          const canPromote = !isGlobal && n.scope !== 'rp' && n.scope !== 'lore' && n.status !== 'retired';
+          return `
           <div class="node-card" data-idx="${i}">
             <div class="row between" style="margin-bottom:4px">
               <div class="node-title">${esc(n.name || n.title || '#' + n.id)}</div>
               <div class="row">
-                <span class="badge accent">${esc(n.scope || 'work')}</span>
-                <span class="badge">${esc(n.visibility || (n.tree_type === 'global' ? 'global' : 'workspace'))}</span>
+                <span class="badge ${isGlobal ? 'ok' : 'accent'}" title="${esc(n.tree_type || '')}">${esc(projName)}</span>
+                <span class="badge">${esc(n.scope || 'work')}</span>
+                ${origin ? `<span class="badge">${esc(origin)}</span>` : ''}
                 ${n.status && n.status !== 'confirmed' ? `<span class="badge warn">${esc(n.status)}</span>` : ''}
               </div>
             </div>
             <div class="node-body clamp">${esc(n.content || '')}</div>
             <div class="node-actions hidden row between" style="margin-top:8px">
-              <span class="muted">${esc(n.path || '')} ${n.origin_harness || n.harness ? '· ' + esc(n.origin_harness || n.harness) : ''}</span>
+              <span class="muted">${esc(n.path || '')} ${n.workspace_id ? '· ' + esc(n.workspace_id) : ''}</span>
               <div class="row">
+                ${canPromote ? `<button class="btn btn-promote" data-id="${esc(n.id)}">晋升为全局</button>` : ''}
                 <button class="btn btn-edit" data-idx="${i}">编辑</button>
                 ${n.status === 'retired' || n.status === 'superseded'
                   ? `<button class="btn btn-restore" data-id="${esc(n.id)}">恢复</button>`
@@ -403,13 +487,24 @@
               </div>
             </div>
           </div>
-        `).join('') || '<div class="card muted">未找到匹配的记忆</div>';
+        `;
+        }).join('') || '<div class="card muted">未找到匹配的记忆</div>';
 
         document.querySelectorAll('.node-card').forEach((card) => {
           card.addEventListener('click', (ev) => {
             if (ev.target.closest('button')) return;
             card.querySelector('.node-body')?.classList.toggle('clamp');
             card.querySelector('.node-actions')?.classList.toggle('hidden');
+          });
+        });
+        document.querySelectorAll('.btn-promote').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            try {
+              const r = await api('/api/nodes/promote', { method: 'POST', body: { id: btn.dataset.id } });
+              toast(r?.alreadyGlobal ? '该记忆已在全局共享库' : '已晋升至全局共享库（原工作区副本保留）');
+              loadProjects();
+              loadNodes();
+            } catch (e) { toast('晋升失败：' + e.message, true); }
           });
         });
         document.querySelectorAll('.btn-edit').forEach((btn) => {
@@ -492,29 +587,41 @@
       $('edName').value = node?.name || '';
       $('edContent').value = node?.content || '';
       $('edScope').value = node?.scope || 'work';
-      $('edVis').value = node?.visibility || (node?.tree_type === 'global' ? 'global' : 'workspace');
+      const defaultBank = node?.tree_type || $('bankFilter').value || 'global';
+      $('edBank').value = defaultBank;
+      $('edBank').disabled = Boolean(node);
+      $('edVis').value = node?.visibility || (defaultBank === 'global' ? 'global' : 'workspace');
       $('edKw').value = Array.isArray(node?.keywords) ? node.keywords.join(' ') : (node?.keywords || '');
       $('editModal').classList.remove('hidden');
     }
 
-    function exportCsv() {
-      const cols = ['id','name','scope','visibility','status','harness','content'];
-      const escCsv = (v) => {
-        let s = String(v ?? '');
-        if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
-        return '"' + s.replace(/"/g, '""') + '"';
-      };
-      const lines = [cols.join(','), ...lastNodes.map((n) => cols.map((k) => escCsv(k === 'harness' ? (n.origin_harness || n.harness || '') : n[k])).join(','))];
-      const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = `tlmemory-${Date.now()}.csv`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    async function exportCsv() {
+      const btn = $('btnExportCsv');
+      btn.disabled = true;
+      toast('正在导出 CSV…');
+      try {
+        const res = await api('/api/export-csv', {
+          method: 'POST',
+          body: {
+            q: $('qInput').value.trim(),
+            bankId: $('bankFilter').value,
+            visibility: $('visFilter').value,
+            scope: $('scopeFilter').value,
+            status: $('stFilter').value,
+          },
+        });
+        const msg = `已导出 ${res.count} 条至：${res.filePath}`;
+        try { await navigator.clipboard?.writeText(res.filePath); } catch {}
+        toast(msg);
+      } catch (e) {
+        toast('导出失败：' + e.message, true);
+      } finally {
+        btn.disabled = false;
+      }
     }
 
     async function refreshCurrent() {
-      await loadOverview();
+      await Promise.all([loadOverview(), loadProjects()]);
       if (currentTab === 'nodes') await loadNodes();
       if (currentTab === 'pages') await loadPages();
       if (currentTab === 'settings') await loadSettings();
@@ -524,7 +631,10 @@
     $('btnRefresh').addEventListener('click', refreshCurrent);
     $('btnSearch').addEventListener('click', loadNodes);
     $('qInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') loadNodes(); });
-    ['visFilter','scopeFilter','stFilter'].forEach((id) => $(id).addEventListener('change', loadNodes));
+    ['bankFilter','visFilter','scopeFilter','stFilter'].forEach((id) => $(id).addEventListener('change', loadNodes));
+    $('edBank').addEventListener('change', () => {
+      $('edVis').value = $('edBank').value === 'global' ? 'global' : 'workspace';
+    });
     $('pageVis').addEventListener('change', loadPages);
     $('btnNewNode').addEventListener('click', () => openModal(null));
     $('btnExportCsv').addEventListener('click', exportCsv);
@@ -532,12 +642,14 @@
 
     $('btnSaveNode').addEventListener('click', async () => {
       const id = $('edId').value.trim();
+      const targetBank = $('edBank').value || 'global';
       const payload = {
         id: id || undefined,
         name: $('edName').value.trim(),
         content: $('edContent').value.trim(),
+        bankId: id ? undefined : targetBank,
         scope: $('edScope').value,
-        visibility: $('edVis').value,
+        visibility: targetBank === 'global' ? 'global' : $('edVis').value,
         keywords: $('edKw').value.trim().split(/\s+/).filter(Boolean),
         harness: 'antigravity',
         source: 'manual',

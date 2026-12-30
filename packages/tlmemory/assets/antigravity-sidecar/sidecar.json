@@ -5,15 +5,17 @@
   "display_name": "TLMemory",
   "description": "Browse/search/edit cross-agent memories, inspect knowledge pages and vector status, trigger reindex, and manage TLMemory settings.",
   "has_web_ui": true,
-  "agent_permissions": {
-    "allows_user_interactions": true
-  },
   "ui_config": {
     "display_name": "TLMemory",
     "views": [
       {
         "path": "/",
         "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "TLMemory"
+      },
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_SIDEBAR",
         "title": "TLMemory"
       }
     ]

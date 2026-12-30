@@ -51,6 +51,7 @@ export interface EnsureDaemonOptions {
   port?: number
   waitMs?: number
   leaseTtlMs?: number
+  nonBlocking?: boolean
   spawnFn?: typeof spawn
   env?: NodeJS.ProcessEnv
 }
@@ -240,6 +241,8 @@ export async function ensureDaemon(
             spawned = true
           }
 
+          if (opts.nonBlocking) return null
+
           let lastRenew = Date.now()
           while (Date.now() < deadline) {
             const url = await discoverHealthyUrl(homeDir, opts.port)
@@ -255,6 +258,8 @@ export async function ensureDaemon(
           lease.release()
         }
       }
+
+      if (opts.nonBlocking) return null
 
       // Another contender holds the startup lease; poll until healthy or lease frees/expires.
       const url = await discoverHealthyUrl(homeDir, opts.port)

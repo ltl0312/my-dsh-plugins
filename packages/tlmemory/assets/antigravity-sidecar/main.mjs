@@ -77,67 +77,99 @@ function atomicWriteJson0600(filePath, data) {
   }
 }
 
-async function daemonFetch(pathname, { method = 'GET', body, timeoutMs = 8000 } = {}) {
-  const info = readDaemonInfo();
-  if (!info) return { ok: false, status: 0, error: 'tlmemory-daemon 未运行' };
-  const token = readToken();
-  if (!token) return { ok: false, status: 0, error: '缺少 ~/.tlmemory/auth.token' };
-  const headers = { authorization: `Bearer ${token}` };
-  let payload;
-  if (body !== undefined) {
-    headers['content-type'] = 'application/json';
-    payload = JSON.stringify(body);
-  }
-  try {
-    const res = await fetch(`${info.baseUrl}${pathname}`, {
-      method,
-      headers,
-      body: payload,
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    const text = await res.text();
-    let json = null;
-    try { json = text ? JSON.parse(text) : null; } catch {}
-    if (!res.ok) {
-      return { ok: false, status: res.status, error: json?.error || `HTTP ${res.status}`, data: json };
+async function daemonFetch(pathname, { method = 'GET', body, timeoutMs = 8000, allowAutoStart = false } = {}) {
+  const doOnce = async () => {
+    const info = readDaemonInfo();
+    const baseUrl = info?.baseUrl || 'http://127.0.0.1:4890';
+    const token = readToken();
+    if (!token) return { ok: false, status: 0, error: '缺少 ~/.tlmemory/auth.token' };
+    const headers = { authorization: `Bearer ${token}` };
+    let payload;
+    if (body !== undefined) {
+      headers['content-type'] = 'application/json';
+      payload = JSON.stringify(body);
     }
-    return { ok: true, status: res.status, data: json ?? text };
-  } catch (err) {
-    return { ok: false, status: 0, error: err?.name === 'TimeoutError' ? '请求超时' : (err?.message || '连接失败') };
+    try {
+      const res = await fetch(`${baseUrl}${pathname}`, {
+        method,
+        headers,
+        body: payload,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      const text = await res.text();
+      let json = null;
+      try { json = text ? JSON.parse(text) : null; } catch {}
+      if (!res.ok) {
+        return { ok: false, status: res.status, error: json?.error || `HTTP ${res.status}`, data: json };
+      }
+      return { ok: true, status: res.status, data: json ?? text };
+    } catch (err) {
+      return { ok: false, status: 0, error: err?.name === 'TimeoutError' ? '请求超时' : (err?.message || '连接失败') };
+    }
+  };
+  const first = await doOnce();
+  if (!first.ok && first.status === 0 && allowAutoStart) {
+    const started = await ensureDaemonRunning();
+    if (started.ok) return doOnce();
+  }
+  return first;
+}
+
+let ensureDaemonPromise = null;
+
+function resolveSpawnNode() {
+  return process.execPath;
+}
+
+async function probeDaemonHealth(baseUrl, timeoutMs = 1000) {
+  try {
+    const h = await fetch(`${baseUrl}/api/health`, { signal: AbortSignal.timeout(timeoutMs) });
+    return h.ok;
+  } catch {
+    return false;
   }
 }
 
-async function ensureDaemonRunning() {
-  const info = readDaemonInfo();
-  if (info) {
+function ensureDaemonRunning() {
+  if (ensureDaemonPromise) return ensureDaemonPromise;
+  ensureDaemonPromise = (async () => {
+    const info = readDaemonInfo();
+    if (info && (await probeDaemonHealth(info.baseUrl, 1000))) {
+      return { ok: true, baseUrl: info.baseUrl };
+    }
+    if (await probeDaemonHealth('http://127.0.0.1:4890', 800)) {
+      return { ok: true, baseUrl: 'http://127.0.0.1:4890' };
+    }
+    const script = process.env.TLMEMORY_DAEMON_SCRIPT || DEFAULT_DAEMON_SCRIPT;
+    if (!fs.existsSync(script)) return { ok: false, error: `找不到守护进程入口: ${script}` };
     try {
-      const h = await fetch(`${info.baseUrl}/api/health`, { signal: AbortSignal.timeout(1200) });
-      if (h.ok) return { ok: true, baseUrl: info.baseUrl };
-    } catch {}
-  }
-  const script = process.env.TLMEMORY_DAEMON_SCRIPT || DEFAULT_DAEMON_SCRIPT;
-  if (!fs.existsSync(script)) return { ok: false, error: `找不到守护进程入口: ${script}` };
-  try {
-    const child = spawn(process.execPath, [script, 'start'], {
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: true,
-    });
-    child.on('error', () => {});
-    child.unref();
-  } catch (err) {
-    return { ok: false, error: err?.message || '启动失败' };
-  }
-  for (let i = 0; i < 30; i += 1) {
-    await new Promise((r) => setTimeout(r, 200));
-    const fresh = readDaemonInfo();
-    if (!fresh) continue;
-    try {
-      const h = await fetch(`${fresh.baseUrl}/api/health`, { signal: AbortSignal.timeout(1000) });
-      if (h.ok) return { ok: true, baseUrl: fresh.baseUrl };
-    } catch {}
-  }
-  return { ok: false, error: '等待守护进程就绪超时' };
+      const child = spawn(resolveSpawnNode(), [script, 'start'], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+        env: {
+          ...process.env,
+          ELECTRON_RUN_AS_NODE: '1',
+        },
+      });
+      child.on('error', () => {});
+      child.unref();
+    } catch (err) {
+      return { ok: false, error: err?.message || '启动失败' };
+    }
+    for (let i = 0; i < 40; i += 1) {
+      await new Promise((r) => setTimeout(r, 200));
+      const fresh = readDaemonInfo();
+      const targetUrl = fresh?.baseUrl || 'http://127.0.0.1:4890';
+      if (await probeDaemonHealth(targetUrl, 800)) {
+        return { ok: true, baseUrl: targetUrl };
+      }
+    }
+    return { ok: false, error: '等待守护进程就绪超时' };
+  })().finally(() => {
+    ensureDaemonPromise = null;
+  });
+  return ensureDaemonPromise;
 }
 
 function maskConfig(raw) {
@@ -283,12 +315,14 @@ const start = async () => {
   });
 
   app.api('/api/overview', async () => {
+    let status = await daemonFetch('/api/status', { timeoutMs: 2000, allowAutoStart: true });
     const info = readDaemonInfo();
-    const [status, vector, cost] = await Promise.all([
-      daemonFetch('/api/status', { timeoutMs: 2500 }),
-      daemonFetch('/api/vector', { timeoutMs: 2500 }),
-      daemonFetch('/api/cost', { timeoutMs: 2500 }),
-    ]);
+    const [vector, cost] = status.ok
+      ? await Promise.all([
+          daemonFetch('/api/vector', { timeoutMs: 2500 }),
+          daemonFetch('/api/cost', { timeoutMs: 2500 }),
+        ])
+      : [{ ok: false }, { ok: false }];
     return {
       ok: true,
       daemonRunning: status.ok,
@@ -305,20 +339,27 @@ const start = async () => {
     return r.ok ? r : jsonResp(Response, 503, r);
   }, 'POST');
 
+  app.api('/api/projects', async () => {
+    const res = await daemonFetch('/api/projects', { timeoutMs: 4000, allowAutoStart: true });
+    return res.ok ? jsonResp(Response, 200, res.data) : jsonResp(Response, res.status || 503, { error: res.error });
+  }, 'GET');
+
   app.api('/api/nodes', async (data) => {
     const qs = new URLSearchParams();
     qs.set('leavesOnly', 'true');
     const q = getQueryParam(data, 'q');
+    const bankId = getQueryParam(data, 'bankId');
     const visibility = getQueryParam(data, 'visibility');
     const scope = getQueryParam(data, 'scope');
     const status = getQueryParam(data, 'status');
-    const limit = getQueryParam(data, 'limit') || '50';
+    const limit = getQueryParam(data, 'limit') || '60';
     if (q) qs.set('q', q);
+    if (bankId) qs.set('bankId', bankId);
     if (visibility) qs.set('visibility', visibility);
     if (scope) qs.set('partitions', scope);
     if (status) qs.set('status', status);
     qs.set('limit', limit);
-    const res = await daemonFetch(`/api/nodes?${qs.toString()}`);
+    const res = await daemonFetch(`/api/nodes?${qs.toString()}`, { allowAutoStart: true });
     return res.ok ? jsonResp(Response, 200, res.data) : jsonResp(Response, res.status || 503, { error: res.error });
   }, 'GET');
 
@@ -346,10 +387,57 @@ const start = async () => {
     return res.ok ? res.data : jsonResp(Response, res.status || 503, { error: res.error });
   }, 'POST');
 
+  app.api('/api/nodes/promote', async (data) => {
+    const id = data?.id;
+    if (!id) return jsonResp(Response, 400, { error: 'id required' });
+    const res = await daemonFetch(`/api/nodes/${encodeURIComponent(String(id))}/promote`, { method: 'POST', body: {} });
+    return res.ok ? jsonResp(Response, 200, res.data) : jsonResp(Response, res.status || 503, { error: res.error });
+  }, 'POST');
+
+  app.api('/api/export-csv', async (data) => {
+    const qs = new URLSearchParams();
+    qs.set('leavesOnly', 'true');
+    const q = getQueryParam(data, 'q');
+    const bankId = getQueryParam(data, 'bankId');
+    const visibility = getQueryParam(data, 'visibility');
+    const scope = getQueryParam(data, 'scope');
+    const status = getQueryParam(data, 'status');
+    if (q) qs.set('q', q);
+    if (bankId) qs.set('bankId', bankId);
+    if (visibility) qs.set('visibility', visibility);
+    if (scope) qs.set('partitions', scope);
+    if (status) qs.set('status', status);
+    qs.set('limit', '10000');
+    const res = await daemonFetch(`/api/nodes?${qs.toString()}`, { timeoutMs: 20000 });
+    if (!res.ok) return jsonResp(Response, res.status || 503, { error: res.error });
+    const rows = Array.isArray(res.data?.data) ? res.data.data : [];
+    const cols = ['id', 'tree_type', 'name', 'scope', 'visibility', 'status', 'origin_harness', 'workspace_id', 'content'];
+    const escCsv = (v) => {
+      let s = String(v ?? '');
+      if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+      return '"' + s.replace(/"/g, '""') + '"';
+    };
+    const csvLines = [
+      cols.join(','),
+      ...rows.map((n) => cols.map((k) => escCsv(k === 'origin_harness' ? (n.origin_harness || n.harness || '') : n[k])).join(',')),
+    ];
+    const exportDir = path.join(HOME_DIR, 'exports');
+    fs.mkdirSync(exportDir, { recursive: true });
+    const safeTag = (bankId || 'all').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40) || 'all';
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const filePath = path.join(exportDir, `tlmemory-${safeTag}-${stamp}.csv`);
+    fs.writeFileSync(filePath, '\uFEFF' + csvLines.join('\r\n') + '\r\n', 'utf8');
+    return jsonResp(Response, 200, { ok: true, count: rows.length, filePath });
+  }, 'POST');
+
   app.api('/api/pages', async (data) => {
+    const qs = new URLSearchParams();
     const vis = getQueryParam(data, 'visibility');
-    const qs = vis ? `?visibility=${encodeURIComponent(vis)}` : '';
-    const res = await daemonFetch(`/api/pages${qs}`);
+    const bankId = getQueryParam(data, 'bankId');
+    if (vis) qs.set('visibility', vis);
+    if (bankId) qs.set('bankId', bankId);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    const res = await daemonFetch(`/api/pages${suffix}`);
     return res.ok ? jsonResp(Response, 200, res.data) : jsonResp(Response, res.status || 503, { error: res.error });
   }, 'GET');
 
@@ -415,6 +503,12 @@ const start = async () => {
   } else {
     throw new Error('SidecarApp exposes neither run() nor start()');
   }
+  // Auto-start tlmemory-daemon (and transitively tlembed) immediately on sidecar boot.
+  void ensureDaemonRunning().then((res) => {
+    if (!res.ok) {
+      process.stderr.write(`[tlmemory-panel] auto-start daemon failed: ${res.error || 'unknown'}\n`);
+    }
+  });
 };
 
 start().catch((err) => {

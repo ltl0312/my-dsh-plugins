@@ -991,7 +991,21 @@ export class DaemonServer {
       }
 
       if (method === 'GET' && (pathname === '/api/nodes' || pathname === '/api/memories')) {
-        const nodes = this.db.listNodesFiltered(this.buildNodeFilter(url.searchParams))
+        const q = (url.searchParams.get('q') ?? '').trim().toLowerCase()
+        const filter = this.buildNodeFilter(url.searchParams)
+        let nodes: ReturnType<MemoryDB['listNodesFiltered']>
+        if (q) {
+          const reqLimit = filter.limit ?? 50
+          const reqOffset = filter.offset ?? 0
+          const unfiltered = this.db.listNodesFiltered({ ...filter, limit: undefined, offset: undefined })
+          const matched = unfiltered.filter((n) => {
+            const hay = `${n.name ?? ''} ${n.content ?? ''} ${n.keywords ?? ''} ${n.scene_name ?? ''} ${n.tags ?? ''}`.toLowerCase()
+            return hay.includes(q)
+          })
+          nodes = matched.slice(reqOffset, reqOffset + reqLimit)
+        } else {
+          nodes = this.db.listNodesFiltered(filter)
+        }
         if (url.searchParams.get('format')?.toLowerCase() === 'csv') {
           res.writeHead(200, {
             'Content-Type': 'text/csv; charset=utf-8',
@@ -1152,6 +1166,55 @@ export class DaemonServer {
         const node = this.db.getNode(id)
         if (node) this.notifyTreeChanged(node.tree_type)
         this.sendJson(res, 200, { success: true, data: node })
+        return
+      }
+
+      if (method === 'POST' && pathname.startsWith('/api/nodes/') && pathname.endsWith('/promote')) {
+        const rawId = pathname.slice('/api/nodes/'.length, -'/promote'.length)
+        const id = safeDecodeSegment(rawId)
+        if (!id) {
+          this.sendJson(res, 400, { error: 'Invalid node id' })
+          return
+        }
+        const existing = this.db.getNode(id)
+        if (!existing) {
+          this.sendJson(res, 404, { error: `Node ${id} not found` })
+          return
+        }
+        if (existing.scope === 'rp' || existing.scope === 'lore') {
+          this.sendJson(res, 400, { error: 'Isolated rp/lore memories cannot be promoted to global' })
+          return
+        }
+        if (existing.tree_type === 'global' && existing.visibility === 'global') {
+          this.sendJson(res, 200, { ok: true, alreadyGlobal: true, data: existing })
+          return
+        }
+        const contentHash = existing.content_hash ?? undefined
+        const promoted = this.db.upsertByExtKey({
+          extKey: `promoted:${contentHash ?? existing.id}`,
+          bankId: 'global',
+          treeType: 'global',
+          visibility: 'global',
+          family: (existing.family as MemoryFamily | undefined) ?? (existing.scope === 'core' ? 'chat' : 'work'),
+          scope: existing.scope === 'core' ? 'core' : 'work',
+          memType: existing.mem_type ?? 'project_rule',
+          sceneName: existing.scene_name ?? 'general',
+          name: existing.name,
+          content: existing.content ?? '',
+          keywords: existing.keywords ? existing.keywords.split(/\s+/).filter(Boolean) : [],
+          tags: existing.tags ? existing.tags.split(/\s+/).filter(Boolean) : [],
+          source: 'promoted',
+          status: 'confirmed',
+          harness: existing.origin_harness ?? 'manual',
+          contentHash,
+          metadata: {
+            promotedFromNodeId: existing.id,
+            promotedFromBankId: existing.tree_type,
+            promotedAt: Date.now(),
+          },
+        })
+        this.notifyTreeChanged('global')
+        this.sendJson(res, 200, { ok: true, alreadyGlobal: false, data: promoted })
         return
       }
 
@@ -1494,7 +1557,23 @@ export class DaemonServer {
       }
 
       if (method === 'GET' && pathname === '/api/projects') {
-        this.sendJson(res, 200, { data: this.db.listProjects() })
+        const harnessMap = this.db.listProjectHarnesses()
+        const projects = this.db.listProjects().map((p) => {
+          let rootExists: boolean | null = null
+          if (p.root) {
+            try {
+              rootExists = fs.existsSync(p.root)
+            } catch {
+              rootExists = false
+            }
+          }
+          return {
+            ...p,
+            rootExists,
+            harnesses: harnessMap.get(p.scope) ?? [],
+          }
+        })
+        this.sendJson(res, 200, { data: projects, globalLeafCount: this.db.countGlobalLeaves() })
         return
       }
 

@@ -2340,6 +2340,34 @@ export class MemoryDB {
     return Array.from(merged.values()).sort((a, b) => b.leafCount - a.leafCount || a.name.localeCompare(b.name))
   }
 
+  /** Returns distinct non-empty origin harness labels per project `tree_type` (leaf nodes only). */
+  public listProjectHarnesses(): Map<string, string[]> {
+    const rows = this.db
+      .prepare(`
+        SELECT tree_type, harness
+        FROM nodes
+        WHERE is_leaf = 1 AND tree_type <> 'global' AND harness IS NOT NULL AND trim(harness) <> ''
+        GROUP BY tree_type, harness
+        ORDER BY tree_type ASC, harness ASC
+      `)
+      .all() as Array<{ tree_type: string; harness: string }>
+    const map = new Map<string, string[]>()
+    for (const row of rows) {
+      const list = map.get(row.tree_type) ?? []
+      list.push(row.harness)
+      map.set(row.tree_type, list)
+    }
+    return map
+  }
+
+  /** Returns the total number of leaf memories stored in the `global` bank. */
+  public countGlobalLeaves(): number {
+    const row = this.db
+      .prepare(`SELECT COUNT(*) AS c FROM nodes WHERE tree_type = 'global' AND is_leaf = 1`)
+      .get() as { c?: number } | undefined
+    return Number(row?.c ?? 0)
+  }
+
   public findProjectScope(nameOrScope: string): string | null {
     const key = String(nameOrScope ?? '').trim()
     if (!key) return null

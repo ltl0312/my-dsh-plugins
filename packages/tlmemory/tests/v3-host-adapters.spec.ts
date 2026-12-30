@@ -18,6 +18,7 @@ import {
   stripInjectedTags,
 } from '../src/adapters/antigravity/transcript.js'
 import { handleSessionStart as handleAgSessionStart } from '../src/adapters/antigravity/session-start.js'
+import { ensureDaemon } from '../src/daemon/client.js'
 import { handlePreInvocation as handleAgPreInvocation } from '../src/adapters/antigravity/pre-invocation.js'
 import { handleStopForeground as handleAgStopForeground, runStopWorker as runAgStopWorker } from '../src/adapters/antigravity/stop.js'
 import {
@@ -168,6 +169,38 @@ describe('Antigravity hooks', () => {
       ),
     ).toEqual({})
     expect(ensureFn).not.toHaveBeenCalled()
+  })
+
+  it('SessionStart uses nonBlocking ensureDaemon and returns {} immediately when daemon is cold', async () => {
+    const dir = makeTempDir()
+    const ensureFn = vi.fn().mockResolvedValue(null)
+    const clientFactory = vi.fn()
+
+    const out = await handleAgSessionStart(
+      { conversationId: 'c-cold', workspacePaths: [dir] },
+      { homeDir: dir, ensureDaemonFn: ensureFn, clientFactory },
+    )
+    expect(out).toEqual({})
+    expect(ensureFn).toHaveBeenCalledWith(expect.objectContaining({ homeDir: dir, nonBlocking: true }))
+    expect(clientFactory).not.toHaveBeenCalled()
+
+    const daemonScript = path.join(dir, 'daemon.js')
+    fs.writeFileSync(daemonScript, '', 'utf8')
+    const fakeChild = { on: vi.fn(), unref: vi.fn() }
+    const spawnFn = vi.fn().mockReturnValue(fakeChild)
+    const t0 = Date.now()
+    const conn = await ensureDaemon({
+      homeDir: dir,
+      daemonScript,
+      waitMs: 5_000,
+      nonBlocking: true,
+      spawnFn: spawnFn as unknown as typeof import('node:child_process').spawn,
+    })
+    const elapsed = Date.now() - t0
+    expect(conn).toBeNull()
+    expect(spawnFn).toHaveBeenCalledTimes(1)
+    expect(fakeChild.unref).toHaveBeenCalledTimes(1)
+    expect(elapsed).toBeLessThan(1_000)
   })
 
   it('PreInvocation injects systemMessage with work/core isolation and suppresses duplicate tool callback', async () => {

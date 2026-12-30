@@ -45,7 +45,7 @@ export async function handleSessionStart(
     const conn = await ensureFn({
       homeDir,
       daemonScript: deps.daemonScript ?? resolveBundledDaemonScript(import.meta.url),
-      waitMs: 2_000,
+      nonBlocking: true,
     })
     if (!conn) return {}
 
